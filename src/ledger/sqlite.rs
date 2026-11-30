@@ -1,6 +1,7 @@
 use super::migrations;
 use super::model::{
-    Account, Change, Currency, Entry, Journal, Kind, Result, account_name, validate_entry,
+    Account, Change, Currency, Entry, Journal, Kind, Result, account_name, opening_balance,
+    validate_entry,
 };
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, params};
@@ -36,21 +37,24 @@ impl Ledger {
     pub fn change(&mut self, change: Change<'_>) -> Result<Journal> {
         let tx = self.0.transaction()?;
         match change {
-            Change::AddAccount(name, currency) => {
+            Change::AddAccount(name, currency, opening) => {
                 let name = account_name(name)?;
+                let opening = opening_balance(opening)?;
                 if tx.execute(
-                    "insert into accounts (name, currency) values (?1, ?2) on conflict(name) do nothing",
-                    params![name, currency.code()],
+                    "insert into accounts (name, currency, opening_balance) values (?1, ?2, ?3)
+                     on conflict(name) do nothing",
+                    params![name, currency.code(), opening],
                 )? == 0
                 {
                     return Err("Счёт с таким именем уже существует.".into());
                 }
             }
-            Change::RenameAccount(id, name) => {
+            Change::EditAccount(id, name, opening) => {
                 let name = account_name(name)?;
+                let opening = opening_balance(opening)?;
                 if tx.execute(
-                    "update or ignore accounts set name = ?1 where id = ?2",
-                    params![name, id],
+                    "update or ignore accounts set name = ?1, opening_balance = ?2 where id = ?3",
+                    params![name, opening, id],
                 )? == 0
                 {
                     return Err("Счёт не найден или имя уже занято.".into());
@@ -79,14 +83,15 @@ impl Ledger {
                 account_id,
                 kind,
                 date,
+                time,
                 amount,
                 category,
             } => {
-                let (date, amount) = validate_entry(kind, date, amount, category)?;
+                let (date, time, amount) = validate_entry(kind, date, time, amount, category)?;
                 if tx.execute(
-                    "insert into entries (account_id, date, is_income, category, amount)
-                     select id, ?2, ?3, ?4, ?5 from accounts where id = ?1 and archived = 0",
-                    params![account_id, date, kind == Kind::Income, category, amount],
+                    "insert into entries (account_id, date, is_income, category, amount, time)
+                     select id, ?2, ?3, ?4, ?5, ?6 from accounts where id = ?1 and archived = 0",
+                    params![account_id, date, kind == Kind::Income, category, amount, time],
                 )? == 0
                 {
                     return Err("Выберите действующий счёт.".into());
@@ -105,22 +110,25 @@ impl Ledger {
 
     fn read_journal(db: &Connection) -> Result<Journal> {
         let mut journal = Journal::default();
-        let mut accounts =
-            db.prepare("select id, name, archived, currency from accounts order by id")?;
+        let mut accounts = db.prepare(
+            "select id, name, archived, currency, opening_balance from accounts order by id",
+        )?;
         let accounts = accounts.query_map([], |row| {
+            let opening_balance = row.get(4)?;
             Ok(Account {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 currency: row.get(3)?,
                 archived: row.get(2)?,
-                balance: 0,
+                opening_balance,
+                balance: i128::from(opening_balance),
                 has_entries: false,
             })
         })?;
         journal.accounts = accounts.collect::<rusqlite::Result<_>>()?;
         let mut entries = db.prepare(
-            "select id, account_id, date, is_income, category, amount
-             from entries order by date desc, id desc",
+            "select id, account_id, date, is_income, category, amount, time
+             from entries order by date desc, time desc, id desc",
         )?;
         let mut rows = entries.query([])?;
         while let Some(row) = rows.next()? {
@@ -144,6 +152,7 @@ impl Ledger {
                 id: row.get(0)?,
                 account: account_index,
                 date: row.get(2)?,
+                time: row.get(6)?,
                 kind,
                 category: row.get(4)?,
                 amount,

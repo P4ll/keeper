@@ -59,6 +59,7 @@ pub struct Account {
     pub name: String,
     pub currency: Currency,
     pub archived: bool,
+    pub opening_balance: i64,
     pub balance: i128,
     pub has_entries: bool,
 }
@@ -67,6 +68,7 @@ pub struct Entry {
     pub id: i64,
     pub account: usize,
     pub date: String,
+    pub time: Option<String>,
     pub kind: Kind,
     pub category: String,
     pub amount: i64,
@@ -79,14 +81,15 @@ pub struct Journal {
 }
 
 pub enum Change<'a> {
-    AddAccount(&'a str, Currency),
-    RenameAccount(i64, &'a str),
+    AddAccount(&'a str, Currency, &'a str),
+    EditAccount(i64, &'a str, &'a str),
     ArchiveAccount(i64, bool),
     DeleteAccount(i64),
     AddEntry {
         account_id: i64,
         kind: Kind,
         date: &'a str,
+        time: &'a str,
         amount: &'a str,
         category: &'a str,
     },
@@ -96,19 +99,29 @@ pub enum Change<'a> {
 pub(super) fn validate_entry<'a>(
     kind: Kind,
     date: &'a str,
+    time: &'a str,
     amount: &str,
     category: &str,
-) -> Result<(&'a str, i64)> {
+) -> Result<(&'a str, &'a str, i64)> {
     let date = date.trim();
     if parse_date(date).is_none() {
         return Err("Укажите дату в формате ГГГГ-ММ-ДД.".into());
     }
-    let amount = parse_amount(amount)
+    let time = time.trim();
+    if !matches!(
+        time.as_bytes(),
+        [b'0'..=b'2', b'0'..=b'9', b':', b'0'..=b'5', b'0'..=b'9']
+    ) || time >= "24:00"
+    {
+        return Err("Укажите время в формате ЧЧ:ММ (от 00:00 до 23:59).".into());
+    }
+    let amount = parse_amount(amount.trim())
+        .filter(|&amount| amount > 0)
         .ok_or("Введите положительную сумму, не более двух знаков после запятой.")?;
     if !kind.categories().contains(&category) {
         return Err("Выберите категорию для этой операции.".into());
     }
-    Ok((date, amount))
+    Ok((date, time, amount))
 }
 
 pub(super) fn parse_date(date: &str) -> Option<NaiveDate> {
@@ -132,8 +145,20 @@ pub(super) fn account_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-fn parse_amount(text: &str) -> Option<i64> {
+pub(super) fn opening_balance(text: &str) -> Result<i64> {
     let text = text.trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    parse_amount(text).ok_or(
+        "Введите начальный остаток числом, не более двух знаков после запятой.".into(),
+    )
+}
+
+fn parse_amount(text: &str) -> Option<i64> {
+    let (sign, text) = text
+        .strip_prefix(['-', '−'])
+        .map_or((1, text), |digits| (-1, digits));
     let (whole, fraction) = text.split_once([',', '.']).unwrap_or((text, ""));
     if whole.is_empty()
         || !whole.bytes().all(|b| b.is_ascii_digit())
@@ -143,12 +168,12 @@ fn parse_amount(text: &str) -> Option<i64> {
     {
         return None;
     }
-    let whole = whole.parse::<i64>().ok()?.checked_mul(100)?;
+    let whole = whole.parse::<i64>().ok()?.checked_mul(100 * sign)?;
     let fraction = match fraction.as_bytes() {
         [] => 0,
         [a] => i64::from(a - b'0') * 10,
         [a, b] => i64::from(a - b'0') * 10 + i64::from(b - b'0'),
         _ => return None,
     };
-    whole.checked_add(fraction).filter(|&amount| amount > 0)
+    whole.checked_add(fraction * sign)
 }

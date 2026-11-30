@@ -1,6 +1,7 @@
 mod accounts;
 mod analysis;
 mod entries;
+mod theme;
 
 use self::analysis::Analysis;
 use crate::ledger::{self, Change, Currency, Journal, Kind, Ledger};
@@ -17,7 +18,10 @@ pub(crate) fn run(ledger: Ledger) -> ledger::Result<()> {
                 .with_min_inner_size([900.0, 630.0]),
             ..Default::default()
         },
-        Box::new(|_| Ok(Box::new(app))),
+        Box::new(|creation| {
+            theme::install(&creation.egui_ctx);
+            Ok(Box::new(app))
+        }),
     )?;
     Ok(())
 }
@@ -28,10 +32,12 @@ struct Keeper {
     analysis: Analysis,
     account_name: String,
     account_currency: Currency,
+    account_opening_balance: String,
     editing_account: Option<i64>,
     entry_account: Option<i64>,
     entry_kind: Kind,
     entry_date: String,
+    entry_time: String,
     entry_amount: String,
     entry_category: Option<&'static str>,
     removal: Option<Removal>,
@@ -48,16 +54,19 @@ impl Keeper {
     fn open(mut ledger: Ledger) -> ledger::Result<Self> {
         let journal = ledger.read()?;
         let entry_account = first_active_account(&journal);
+        let now = Local::now();
         Ok(Self {
             ledger,
             journal,
             analysis: Analysis::default(),
             account_name: String::new(),
             account_currency: Currency::default(),
+            account_opening_balance: String::new(),
             editing_account: None,
             entry_account,
             entry_kind: Kind::Expense,
-            entry_date: Local::now().format("%Y-%m-%d").to_string(),
+            entry_date: now.format("%Y-%m-%d").to_string(),
+            entry_time: now.format("%H:%M").to_string(),
             entry_amount: String::new(),
             entry_category: None,
             removal: None,
@@ -79,8 +88,7 @@ impl Keeper {
                     .editing_account
                     .is_some_and(|id| !journal.accounts.iter().any(|account| account.id == id))
                 {
-                    self.editing_account = None;
-                    self.account_name.clear();
+                    self.clear_account_form();
                 }
                 self.journal = journal;
                 self.analysis.invalidate();
@@ -129,6 +137,11 @@ impl eframe::App for Keeper {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::SidePanel::left("accounts")
             .exact_width(255.0)
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .fill(theme::SIDEBAR)
+                    .inner_margin(16),
+            )
             .show(ctx, |ui| {
                 self.accounts(ui);
             });
@@ -137,15 +150,27 @@ impl eframe::App for Keeper {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             });
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            self.entry_form(ui);
-            ui.add_space(10.0);
-            ui.separator();
-            self.analysis.show(ui, &self.journal);
-            ui.add_space(10.0);
-            ui.separator();
-            self.entries(ui);
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(18))
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("Личные финансы").small().color(theme::INCOME));
+                ui.heading(egui::RichText::new("Журнал").size(29.0));
+                ui.add_space(7.0);
+                egui::Frame::group(ui.style())
+                    .fill(egui::Color32::WHITE)
+                    .stroke(egui::Stroke::new(1.0, theme::LINE))
+                    .corner_radius(8)
+                    .inner_margin(12)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        self.entry_form(ui);
+                    });
+                ui.add_space(10.0);
+                self.analysis.show(ui, &self.journal);
+                ui.add_space(6.0);
+                ui.separator();
+                self.entries(ui);
+            });
         self.confirm_removal(ctx);
     }
 }

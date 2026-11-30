@@ -1,8 +1,9 @@
-use super::format_amount;
+use super::{format_amount, theme};
 use crate::ledger::report::{Filters, Period, Report};
 use crate::ledger::{Currency, Journal, Kind};
 use chrono::{Local, NaiveDate};
 use eframe::egui;
+use egui::containers::menu::{MenuButton, MenuConfig};
 
 #[derive(Default)]
 pub(super) struct Analysis {
@@ -18,6 +19,7 @@ impl Analysis {
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, journal: &Journal) {
         ui.heading("Аналитика");
+        ui.add_space(3.0);
         let changed = self.controls(ui);
         let today = Local::now().date_naive();
         if changed || self.as_of != Some(today) {
@@ -36,23 +38,31 @@ impl Analysis {
                 .show(ui, |ui| {
                     ui.strong("Валюта");
                     if income {
-                        ui.strong("Доходы");
+                        ui.weak("Доходы");
                     }
                     if expense {
-                        ui.strong("Расходы");
+                        ui.weak("Расходы");
                     }
                     if income && expense {
-                        ui.strong("Разница");
+                        ui.weak("Разница");
                     }
                     ui.end_row();
                     for currency in Currency::ALL {
                         if let Some(totals) = self.report.totals(currency) {
                             ui.strong(currency.code());
                             if income {
-                                ui.monospace(format_amount(totals.income));
+                                ui.label(
+                                    egui::RichText::new(format_amount(totals.income))
+                                        .monospace()
+                                        .color(theme::INCOME),
+                                );
                             }
                             if expense {
-                                ui.monospace(format_amount(totals.expense));
+                                ui.label(
+                                    egui::RichText::new(format_amount(totals.expense))
+                                        .monospace()
+                                        .color(theme::EXPENSE),
+                                );
                             }
                             if income && expense {
                                 ui.monospace(format_amount(totals.income - totals.expense));
@@ -108,30 +118,36 @@ impl Analysis {
             ] {
                 changed |= ui.radio_value(&mut filters.kind, kind, label).changed();
             }
-        });
-        ui.collapsing("Категории", |ui| {
-            for (kind, label) in [(Kind::Income, "Доходы"), (Kind::Expense, "Расходы")] {
-                if !filters.shows_kind(kind) {
-                    continue;
-                }
-                let hidden = filters.hidden_categories(kind);
-                ui.push_id(kind as usize, |ui| {
-                    ui.strong(label);
-                    ui.horizontal_wrapped(|ui| {
-                        for &category in kind.categories() {
-                            let mut visible = !hidden.contains(category);
-                            if ui.checkbox(&mut visible, category).changed() {
-                                if visible {
-                                    hidden.remove(category);
-                                } else {
-                                    hidden.insert(category);
-                                }
-                                changed = true;
-                            }
+            MenuButton::new("Категории")
+                .config(
+                    MenuConfig::new()
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                )
+                .ui(ui, |ui| {
+                    ui.set_width(260.0);
+                    for (kind, label) in [(Kind::Income, "Доходы"), (Kind::Expense, "Расходы")] {
+                        if !filters.shows_kind(kind) {
+                            continue;
                         }
-                    });
+                        let hidden = filters.hidden_categories(kind);
+                        ui.push_id(kind as usize, |ui| {
+                            ui.strong(label);
+                            ui.horizontal_wrapped(|ui| {
+                                for &category in kind.categories() {
+                                    let mut visible = !hidden.contains(category);
+                                    if ui.checkbox(&mut visible, category).changed() {
+                                        if visible {
+                                            hidden.remove(category);
+                                        } else {
+                                            hidden.insert(category);
+                                        }
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        });
+                    }
                 });
-            }
         });
         changed
     }

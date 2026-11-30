@@ -4,6 +4,8 @@ use rusqlite::{Connection, TransactionBehavior};
 pub(super) const ALL: &[&str] = &[
     include_str!("../../migrations/0001_initial.sql"),
     include_str!("../../migrations/0002_account_currency.sql"),
+    include_str!("../../migrations/0003_entry_time.sql"),
+    include_str!("../../migrations/0004_account_opening_balance.sql"),
 ];
 
 pub(super) fn apply(db: &mut Connection, migrations: &[&str]) -> Result<()> {
