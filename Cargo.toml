@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow = "1"
 chrono = "0.4"
 csv = "1.4"
 eframe = { version = "0.33", default-features = false, features = ["accesskit", "default_fonts", "glow"] }

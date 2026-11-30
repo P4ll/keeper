@@ -42,7 +42,7 @@ impl Analysis {
             })
             .inner;
         ui.add_space(3.0);
-        let changed = self.controls(ui);
+        let changed = self.controls(ui, journal);
         let today = Local::now().date_naive();
         if changed || self.as_of != Some(today) {
             self.report.rebuild(journal, &self.filters, today);
@@ -122,7 +122,7 @@ impl Analysis {
         }
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui) -> bool {
+    fn controls(&mut self, ui: &mut egui::Ui, journal: &Journal) -> bool {
         let mut changed = false;
         let filters = &mut self.filters;
         ui.horizontal(|ui| {
@@ -173,28 +173,33 @@ impl Analysis {
                 )
                 .ui(ui, |ui| {
                     ui.set_width(260.0);
-                    for (kind, label) in [(Kind::Income, "Доходы"), (Kind::Expense, "Расходы")] {
-                        if !filters.shows_kind(kind) {
-                            continue;
-                        }
-                        let hidden = filters.hidden_categories(kind);
-                        ui.push_id(kind as usize, |ui| {
-                            ui.strong(label);
-                            ui.horizontal_wrapped(|ui| {
-                                for &category in kind.categories() {
-                                    let mut visible = !hidden.contains(category);
-                                    if ui.checkbox(&mut visible, category).changed() {
-                                        if visible {
-                                            hidden.remove(category);
-                                        } else {
-                                            hidden.insert(category);
+                    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                        for (kind, label) in [(Kind::Income, "Доходы"), (Kind::Expense, "Расходы")] {
+                            if !filters.shows_kind(kind) {
+                                continue;
+                            }
+                            let hidden = &mut filters.hidden_categories;
+                            ui.push_id(kind as usize, |ui| {
+                                ui.strong(label);
+                                ui.horizontal_wrapped(|ui| {
+                                    for category in &journal.categories {
+                                        if category.kind != kind {
+                                            continue;
                                         }
-                                        changed = true;
+                                        let mut visible = !hidden.contains(&category.id);
+                                        if ui.checkbox(&mut visible, &category.name).changed() {
+                                            if visible {
+                                                hidden.remove(&category.id);
+                                            } else {
+                                                hidden.insert(category.id);
+                                            }
+                                            changed = true;
+                                        }
                                     }
-                                }
+                                });
                             });
-                        });
-                    }
+                        }
+                    });
                 });
         });
         changed

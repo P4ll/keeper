@@ -1,6 +1,6 @@
 use super::Keeper;
 use crate::database::DatabaseSettings;
-use crate::ledger::Result;
+use anyhow::Result;
 use chrono::Local;
 use eframe::egui;
 use rfd::FileDialog;
@@ -16,7 +16,7 @@ impl Settings {
         let (database, opened) = DatabaseSettings::load(dir)?;
         let (keeper, status) = match opened {
             Ok((ledger, journal)) => (Some(Keeper::new(ledger, journal)), None),
-            Err(error) => (None, Some(Err(format!("Рабочая база недоступна: {error}")))),
+            Err(error) => (None, Some(Err(format!("Рабочая база недоступна: {error:#}")))),
         };
         Ok((Self { database, status }, keeper))
     }
@@ -54,7 +54,7 @@ impl Settings {
                                 *keeper = Some(Keeper::new(ledger, journal));
                                 "Рабочая база изменена.".into()
                             })
-                            .map_err(|error| format!("Не удалось открыть базу: {error}")),
+                            .map_err(|error| format!("Не удалось открыть базу: {error:#}")),
                     );
                     ctx.request_repaint();
                 }
@@ -74,7 +74,7 @@ impl Settings {
                                 *keeper = Some(Keeper::new(ledger, journal));
                                 "Импортированная копия стала рабочей базой.".into()
                             })
-                            .map_err(|error| format!("Не удалось импортировать базу: {error}")),
+                            .map_err(|error| format!("Не удалось импортировать базу: {error:#}")),
                     );
                     ctx.request_repaint();
                 }

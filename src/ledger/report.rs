@@ -41,16 +41,12 @@ pub(crate) struct Filters {
     pub(crate) from: String,
     pub(crate) to: String,
     pub(crate) kind: Option<Kind>,
-    hidden: [HashSet<&'static str>; 2],
+    pub(crate) hidden_categories: HashSet<i64>,
 }
 
 impl Filters {
     pub(crate) fn shows_kind(&self, kind: Kind) -> bool {
         self.kind.is_none_or(|selected| selected == kind)
-    }
-
-    pub(crate) fn hidden_categories(&mut self, kind: Kind) -> &mut HashSet<&'static str> {
-        &mut self.hidden[kind as usize]
     }
 
     fn bounds(&self, today: NaiveDate) -> Result<Option<(NaiveDate, NaiveDate)>, &'static str> {
@@ -109,15 +105,15 @@ impl Report {
             None => (0, entries.len()),
         };
         for (index, entry) in entries.iter().enumerate().take(end).skip(start) {
-            if !filters.shows_kind(entry.kind)
-                || filters.hidden[entry.kind as usize].contains(entry.category.as_str())
+            let category = &journal.categories[entry.category];
+            if !filters.shows_kind(category.kind) || filters.hidden_categories.contains(&category.id)
             {
                 continue;
             }
             self.rows.push(index);
             let currency = journal.accounts[entry.account].currency;
             let totals = self.totals[currency as usize].get_or_insert_with(Totals::default);
-            match entry.kind {
+            match category.kind {
                 Kind::Income => totals.income += i128::from(entry.amount),
                 Kind::Expense => totals.expense += i128::from(entry.amount),
             }

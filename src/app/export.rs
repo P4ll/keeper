@@ -1,5 +1,6 @@
 use crate::ledger::report::Report;
-use crate::ledger::{Currency, Journal, Result};
+use crate::ledger::{Currency, Journal};
+use anyhow::{Result, bail};
 use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 use std::fmt::{self, Write as _};
 use std::fs::File;
@@ -43,14 +44,14 @@ pub(super) fn save(
     report: &Report,
 ) -> Result<()> {
     if let Some(error) = report.error {
-        return Err(error.into());
+        bail!("{error}");
     }
     if !path
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case(format.extension()))
     {
-        return Err(format!("Укажите имя файла с расширением .{}.", format.extension()).into());
+        bail!("Укажите имя файла с расширением .{}.", format.extension());
     }
     let folder = path
         .parent()
@@ -73,16 +74,17 @@ fn operations<'a>(
     report.rows.iter().map(|&index| {
         let entry = &journal.entries[index];
         let account = &journal.accounts[entry.account];
+        let category = &journal.categories[entry.category];
         (
             [
                 entry.date.as_str(),
                 entry.time.as_deref().unwrap_or_default(),
                 account.name.as_str(),
-                entry.kind.label(),
-                entry.category.as_str(),
+                category.kind.label(),
+                category.name.as_str(),
                 account.currency.code(),
             ],
-            Money(entry.signed_amount()),
+            Money(category.kind.signed_amount(entry.amount)),
         )
     })
 }
@@ -118,17 +120,19 @@ fn csv(file: &mut File, journal: &Journal, report: &Report) -> Result<()> {
         .from_writer(file);
     writer.write_record(OPERATIONS)?;
     let mut amount_text = String::new();
-    let mut literal = String::new();
+    let mut literals = [String::new(), String::new()];
     for (mut fields, amount) in operations(journal, report) {
-        let account = fields[2];
         // Quoting CSV fields does not prevent spreadsheets from evaluating formulas.
-        if account.trim_start().starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
-            || account.starts_with(['\t', '\r', '\n'])
-        {
-            literal.clear();
-            literal.push('\'');
-            literal.push_str(account);
-            fields[2] = &literal;
+        for (index, literal) in [2, 4].into_iter().zip(&mut literals) {
+            let field = fields[index];
+            if field.trim_start().starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
+                || field.starts_with(['\t', '\r', '\n'])
+            {
+                literal.clear();
+                literal.push('\'');
+                literal.push_str(field);
+                fields[index] = literal;
+            }
         }
         amount_text.clear();
         write!(amount_text, "{amount}")?;

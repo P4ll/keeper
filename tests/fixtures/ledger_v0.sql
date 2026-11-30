@@ -17,4 +17,4 @@ create index entries_account on entries(account_id);
 
 insert into accounts (id, name, archived) values (7, 'Старая карта', 1);
 insert into entries (id, account_id, date, is_income, category, amount)
-values (19, 7, '2026-02-01', 1, 'Зарплата', 7500);
+values (19, 7, '2026-02-01', 1, 'Бонус за проект', 7500);

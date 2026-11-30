@@ -1,4 +1,4 @@
-use super::model::Result;
+use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, TransactionBehavior};
 
 pub(super) const ALL: &[&str] = &[
@@ -6,6 +6,7 @@ pub(super) const ALL: &[&str] = &[
     include_str!("../../migrations/0002_account_currency.sql"),
     include_str!("../../migrations/0003_entry_time.sql"),
     include_str!("../../migrations/0004_account_opening_balance.sql"),
+    include_str!("../../migrations/0005_categories.sql"),
 ];
 
 pub(super) fn apply<T>(
@@ -18,15 +19,14 @@ pub(super) fn apply<T>(
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let latest = migrations.len() as i64;
     if !(0..=latest).contains(&version) {
-        return Err(format!(
+        bail!(
             "Неподдерживаемая версия схемы базы: {version}. Эта версия Keeper поддерживает схемы от 0 до {latest}."
-        )
-        .into());
+        );
     }
 
     for (index, sql) in migrations.iter().enumerate().skip(version as usize) {
         tx.execute_batch(sql)
-            .map_err(|error| format!("Не удалось применить миграцию {}: {error}", index + 1))?;
+            .with_context(|| format!("Не удалось применить миграцию {}", index + 1))?;
     }
     if version != latest {
         tx.pragma_update(None, "user_version", latest)?;

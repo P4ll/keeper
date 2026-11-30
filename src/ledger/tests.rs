@@ -1,5 +1,6 @@
-use super::{Change, Currency, Kind, Ledger, Result, migrations};
+use super::{Change, Currency, Kind, Ledger, migrations};
 use super::report::{Filters, Period, Report};
+use anyhow::Result;
 use chrono::NaiveDate;
 use rusqlite::Connection;
 use std::path::Path;
@@ -41,7 +42,7 @@ fn persists_accounts_and_entries_and_protects_their_history() -> Result<()> {
     assert!(journal.accounts[0].archived);
     assert_eq!(journal.accounts[0].balance, 10_015);
     assert_eq!(journal.entries[0].time.as_deref(), Some("08:35"));
-    assert_eq!(&journal.entries[0].category, "Продукты");
+    assert_eq!(journal.categories[journal.entries[0].category].name, "Продукты");
     let journal = ledger.change(Change::DeleteEntry(journal.entries[0].id))?;
     assert_eq!(journal.accounts[0].balance, 12_030);
     assert_eq!(journal.entries[0].amount, 12_030);
@@ -109,19 +110,74 @@ fn rejects_invalid_dates_times_categories_and_amounts_without_writing() -> Resul
 }
 
 #[test]
+fn creates_categories_for_each_kind_without_duplicates() -> Result<()> {
+    let mut ledger = Ledger::open(Path::new(":memory:"))?;
+    let account_id = ledger
+        .change(Change::AddAccount("Карта", Currency::Rur, ""))?
+        .accounts[0]
+        .id;
+    assert!(
+        ledger
+            .change(Change::AddCategory(Kind::Expense, " \t "))
+            .is_err()
+    );
+    assert!(
+        ledger
+            .change(Change::AddCategory(Kind::Expense, "Платёж\nбанка"))
+            .is_err()
+    );
+    ledger.change(Change::AddCategory(Kind::Expense, "  Комиссия  "))?;
+    assert!(
+        ledger
+            .change(Change::AddCategory(Kind::Expense, "Комиссия"))
+            .is_err()
+    );
+
+    let entry = |kind| Change::AddEntry {
+        account_id,
+        kind,
+        date: "2026-02-01",
+        time: "09:05",
+        amount: "5",
+        category: "Комиссия",
+    };
+    assert!(ledger.change(entry(Kind::Income)).is_err());
+    ledger.change(entry(Kind::Expense))?;
+    ledger.change(Change::AddCategory(Kind::Income, "Комиссия"))?;
+    let journal = ledger.change(entry(Kind::Income))?;
+    let income = &journal.categories[journal.entries[0].category];
+    let expense = &journal.categories[journal.entries[1].category];
+    assert_eq!(
+        (income.name.as_str(), expense.name.as_str()),
+        ("Комиссия", "Комиссия")
+    );
+    assert!(income.kind == Kind::Income && expense.kind == Kind::Expense);
+    assert_ne!(income.id, expense.id);
+    assert_eq!(journal.accounts[0].balance, 0);
+    Ok(())
+}
+
+#[test]
 fn upgrades_legacy_databases_without_inventing_entry_times() -> Result<()> {
-    for version in 0_i64..=3 {
+    for version in 0_i64..=4 {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("keeper.sqlite3");
         let mut db = Connection::open(&path)?;
         db.execute_batch(include_str!("../../tests/fixtures/ledger_v0.sql"))?;
+        db.execute(
+            "insert into entries (id, account_id, date, is_income, category, amount)
+             values (50, 7, '2026-02-01', 1, 'Зарплата', 500)",
+            [],
+        )?;
+        db.execute("delete from entries where id = 50", [])?;
         db.pragma_update(None, "user_version", version.min(1))?;
         if version >= 2 {
             migrations::apply(&mut db, &migrations::ALL[..version as usize], |_| Ok(()))?;
         }
         drop(db);
 
-        let journal = Ledger::open(&path)?.read()?;
+        let mut ledger = Ledger::open(&path)?;
+        let journal = ledger.read()?;
         let account = &journal.accounts[0];
         assert_eq!((account.id, account.name.as_str()), (7, "Старая карта"));
         assert!(account.archived);
@@ -131,9 +187,23 @@ fn upgrades_legacy_databases_without_inventing_entry_times() -> Result<()> {
         assert_eq!(journal.entries[0].date, "2026-02-01");
         assert_eq!(journal.entries[0].time, None);
         assert_eq!(
+            journal.categories[journal.entries[0].category].name,
+            "Бонус за проект"
+        );
+        assert_eq!(
             schema_version(&Connection::open(&path)?)?,
             migrations::ALL.len() as i64
         );
+        ledger.change(Change::ArchiveAccount(7, false))?;
+        let journal = ledger.change(Change::AddEntry {
+            account_id: 7,
+            kind: Kind::Income,
+            date: "2026-02-02",
+            time: "09:05",
+            amount: "5",
+            category: "Бонус за проект",
+        })?;
+        assert_eq!(journal.entries[0].id, 51);
     }
     Ok(())
 }
@@ -301,7 +371,12 @@ fn filters_date_kind_and_category_before_summing_by_currency() -> Result<()> {
     filters.period = Period::Custom;
     filters.from = "2026-02-01".into();
     filters.to = "2026-02-03".into();
-    filters.hidden_categories(Kind::Expense).insert("Другое");
+    let expense_other = journal
+        .categories
+        .iter()
+        .find(|category| category.kind == Kind::Expense && category.name == "Другое")
+        .unwrap();
+    filters.hidden_categories.insert(expense_other.id);
 
     let mut report = Report::default();
     report.rebuild(&journal, &filters, today);
@@ -319,7 +394,10 @@ fn filters_date_kind_and_category_before_summing_by_currency() -> Result<()> {
 
     filters.kind = Some(Kind::Income);
     report.rebuild(&journal, &filters, today);
-    assert_eq!(journal.entries[report.rows[0]].category, "Другое");
+    assert_eq!(
+        journal.categories[journal.entries[report.rows[0]].category].name,
+        "Другое"
+    );
     assert_eq!(report.totals(Currency::Rur).unwrap().income, 5_000);
     assert!(report.totals(Currency::Usd).is_none());
 

@@ -1,4 +1,5 @@
-use crate::ledger::{Journal, Ledger, Result};
+use crate::ledger::{Journal, Ledger};
+use anyhow::{Result, anyhow};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -21,7 +22,7 @@ impl DatabaseSettings {
                 let opened = if path.is_absolute() {
                     Ledger::open_existing(&path)
                 } else {
-                    Err("В настройках указан неверный путь к базе.".into())
+                    Err(anyhow!("В настройках указан неверный путь к базе."))
                 };
                 (path, opened)
             }
@@ -91,13 +92,15 @@ mod tests {
             .change(Change::AddAccount("Основной", Currency::Rur, "123,45"))?
             .accounts[0]
             .id;
+        ledger.change(Change::AddCategory(Kind::Expense, "Доставка"))?;
+        ledger.change(Change::AddCategory(Kind::Income, "Неиспользованная категория"))?;
         ledger.change(Change::AddEntry {
             account_id,
             kind: Kind::Expense,
             date: "2026-02-03",
             time: "13:09",
             amount: "23,45",
-            category: "Продукты",
+            category: "Доставка",
         })?;
 
         let backup = dir.path().join("backup.sqlite3");
@@ -111,6 +114,13 @@ mod tests {
         assert_eq!(journal.accounts.len(), 1);
         assert_eq!(journal.accounts[0].balance, 10_000);
         assert_eq!(journal.entries[0].amount, 2_345);
+        assert_eq!(journal.categories[journal.entries[0].category].name, "Доставка");
+        assert!(
+            journal
+                .categories
+                .iter()
+                .any(|category| category.name == "Неиспользованная категория")
+        );
         restored.change(Change::AddAccount("Только в копии", Currency::Usd, ""))?;
         drop(restored);
 

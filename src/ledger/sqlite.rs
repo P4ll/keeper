@@ -1,10 +1,11 @@
 use super::migrations;
 use super::model::{
-    Account, Change, Currency, Entry, Journal, Kind, Result, account_name, opening_balance,
-    validate_entry,
+    Account, Category, Change, Currency, Entry, Journal, Kind, account_name, category_name,
+    opening_balance, validate_entry,
 };
+use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
-use rusqlite::{Connection, MAIN_DB, OpenFlags, params};
+use rusqlite::{Connection, MAIN_DB, OpenFlags, OptionalExtension, params};
 use std::path::Path;
 
 pub struct Ledger(Connection);
@@ -33,7 +34,7 @@ impl Ledger {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         if db.is_readonly(MAIN_DB)? {
-            return Err("Для рабочей базы нужен доступ на запись.".into());
+            bail!("Для рабочей базы нужен доступ на запись.");
         }
         Self::configure(&db)?;
         let tables: i64 = db.query_row(
@@ -43,7 +44,7 @@ impl Ledger {
             |row| row.get(0),
         )?;
         if tables != 2 {
-            return Err("В файле нет таблиц журнала Keeper.".into());
+            bail!("В файле нет таблиц журнала Keeper.");
         }
         let journal = migrations::apply(&mut db, migrations::ALL, Self::read_journal)?;
         Ok((Self(db), journal))
@@ -60,7 +61,7 @@ impl Ledger {
             .0
             .pragma_query_value(None, "quick_check", |row| row.get(0))?;
         if check != "ok" {
-            return Err(format!("Проверка целостности базы не пройдена: {check}").into());
+            bail!("Проверка целостности базы не пройдена: {check}");
         }
         Ok((ledger, journal))
     }
@@ -75,9 +76,9 @@ impl Ledger {
         copy.as_file().sync_all()?;
         copy.persist_noclobber(path).map_err(|error| {
             if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-                "Файл уже существует. Укажите новое имя.".into()
+                anyhow!("Файл уже существует. Укажите новое имя.")
             } else {
-                Box::<dyn std::error::Error>::from(error)
+                error.into()
             }
         })?;
         Ok(())
@@ -108,7 +109,7 @@ impl Ledger {
                     params![name, currency.code(), opening],
                 )? == 0
                 {
-                    return Err("Счёт с таким именем уже существует.".into());
+                    bail!("Счёт с таким именем уже существует.");
                 }
             }
             Change::EditAccount(id, name, opening) => {
@@ -119,7 +120,7 @@ impl Ledger {
                     params![name, opening, id],
                 )? == 0
                 {
-                    return Err("Счёт не найден или имя уже занято.".into());
+                    bail!("Счёт не найден или имя уже занято.");
                 }
             }
             Change::ArchiveAccount(id, archived) => {
@@ -128,7 +129,7 @@ impl Ledger {
                     params![archived, id],
                 )? == 0
                 {
-                    return Err("Счёт не найден.".into());
+                    bail!("Счёт не найден.");
                 }
             }
             Change::DeleteAccount(id) => {
@@ -138,7 +139,18 @@ impl Ledger {
                     [id],
                 )? == 0
                 {
-                    return Err("Удалить можно только существующий счёт без операций.".into());
+                    bail!("Удалить можно только существующий счёт без операций.");
+                }
+            }
+            Change::AddCategory(kind, name) => {
+                let name = category_name(name)?;
+                if tx.execute(
+                    "insert into categories (is_income, name) values (?1, ?2)
+                     on conflict(is_income, name) do nothing",
+                    params![kind == Kind::Income, name],
+                )? == 0
+                {
+                    bail!("Категория с таким названием уже есть для этого типа операций.");
                 }
             }
             Change::AddEntry {
@@ -149,19 +161,27 @@ impl Ledger {
                 amount,
                 category,
             } => {
-                let (date, time, amount) = validate_entry(kind, date, time, amount, category)?;
+                let (date, time, amount) = validate_entry(date, time, amount)?;
+                let category_id: i64 = tx
+                    .query_row(
+                        "select id from categories where is_income = ?1 and name = ?2",
+                        params![kind == Kind::Income, category],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .context("Выберите категорию для этой операции.")?;
                 if tx.execute(
-                    "insert into entries (account_id, date, is_income, category, amount, time)
-                     select id, ?2, ?3, ?4, ?5, ?6 from accounts where id = ?1 and archived = 0",
-                    params![account_id, date, kind == Kind::Income, category, amount, time],
+                    "insert into entries (account_id, date, category_id, amount, time)
+                     select id, ?2, ?3, ?4, ?5 from accounts where id = ?1 and archived = 0",
+                    params![account_id, date, category_id, amount, time],
                 )? == 0
                 {
-                    return Err("Выберите действующий счёт.".into());
+                    bail!("Выберите действующий счёт.");
                 }
             }
             Change::DeleteEntry(id) => {
                 if tx.execute("delete from entries where id = ?1", [id])? == 0 {
-                    return Err("Операция не найдена.".into());
+                    bail!("Операция не найдена.");
                 }
             }
         }
@@ -185,8 +205,22 @@ impl Ledger {
             ))
         })?;
         journal.accounts = accounts.collect::<rusqlite::Result<_>>()?;
+        let mut categories = db.prepare("select id, is_income, name from categories order by id")?;
+        journal.categories = categories
+            .query_map([], |row| {
+                Ok(Category {
+                    id: row.get(0)?,
+                    kind: if row.get(1)? {
+                        Kind::Income
+                    } else {
+                        Kind::Expense
+                    },
+                    name: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         let mut entries = db.prepare(
-            "select id, account_id, date, is_income, category, amount, time
+            "select id, account_id, date, category_id, amount, time
              from entries order by date desc, time desc, id desc",
         )?;
         let mut rows = entries.query([])?;
@@ -195,19 +229,17 @@ impl Ledger {
             let account_index = journal
                 .accounts
                 .binary_search_by_key(&account_id, |account| account.id)
-                .map_err(|_| "В базе есть операция без счёта.")?;
+                .map_err(|_| anyhow!("В базе есть операция без счёта."))?;
+            let category = journal
+                .category_index(row.get(3)?)
+                .context("В базе есть операция без категории.")?;
             journal.record(Entry {
                 id: row.get(0)?,
                 account: account_index,
                 date: row.get(2)?,
-                time: row.get(6)?,
-                kind: if row.get(3)? {
-                    Kind::Income
-                } else {
-                    Kind::Expense
-                },
-                category: row.get(4)?,
-                amount: row.get(5)?,
+                time: row.get(5)?,
+                category,
+                amount: row.get(4)?,
             });
         }
         Ok(journal)

@@ -7,12 +7,13 @@ mod theme;
 
 use self::analysis::Analysis;
 use self::settings::Settings;
-use crate::ledger::{self, Change, Currency, Journal, Kind, Ledger};
+use crate::ledger::{Change, Currency, Journal, Kind, Ledger};
+use anyhow::{Error, Result};
 use chrono::Local;
 use eframe::egui;
 use std::path::PathBuf;
 
-pub(crate) fn run(dir: PathBuf) -> ledger::Result<()> {
+pub(crate) fn run(dir: PathBuf) -> Result<()> {
     let (settings, keeper) = Settings::load(dir)?;
     let app = App {
         show_settings: keeper.is_none(),
@@ -31,8 +32,8 @@ pub(crate) fn run(dir: PathBuf) -> ledger::Result<()> {
             theme::install(&creation.egui_ctx);
             Ok(Box::new(app))
         }),
-    )?;
-    Ok(())
+    )
+    .map_err(|error| Error::msg(error.to_string()))
 }
 
 struct App {
@@ -68,7 +69,8 @@ struct Keeper {
     entry_date: String,
     entry_time: String,
     entry_amount: String,
-    entry_category: Option<&'static str>,
+    entry_category: Option<i64>,
+    category_name: Option<String>,
     removal: Option<Removal>,
     error: Option<String>,
 }
@@ -97,12 +99,13 @@ impl Keeper {
             entry_time: now.format("%H:%M").to_string(),
             entry_amount: String::new(),
             entry_category: None,
+            category_name: None,
             removal: None,
             error: None,
         }
     }
 
-    fn accept(&mut self, result: ledger::Result<Journal>) -> bool {
+    fn accept(&mut self, result: Result<Journal>) -> bool {
         match result {
             Ok(journal) => {
                 if !journal
@@ -171,7 +174,9 @@ impl Keeper {
             .show(ctx, |ui| {
                 self.accounts(ui);
             });
-        if let Some(error) = &self.error {
+        if self.category_name.is_none()
+            && let Some(error) = &self.error
+        {
             egui::TopBottomPanel::bottom("error").show(ctx, |ui| {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             });
@@ -208,6 +213,7 @@ impl Keeper {
             })
             .inner;
         self.confirm_removal(ctx);
+        self.category_form(ctx);
         open_settings
     }
 }

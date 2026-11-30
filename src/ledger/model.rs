@@ -1,7 +1,5 @@
+use anyhow::{Context, Result, bail};
 use chrono::NaiveDate;
-use std::error::Error;
-
-pub type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -17,19 +15,11 @@ impl Kind {
         }
     }
 
-    pub fn categories(self) -> &'static [&'static str] {
+    pub(crate) fn signed_amount(self, amount: i64) -> i128 {
+        let amount = i128::from(amount);
         match self {
-            Self::Income => &["Зарплата", "Подработка", "Подарки", "Другое"],
-            Self::Expense => &[
-                "Продукты",
-                "Кафе",
-                "Транспорт",
-                "Жильё",
-                "Здоровье",
-                "Покупки",
-                "Досуг",
-                "Другое",
-            ],
+            Self::Income => amount,
+            Self::Expense => -amount,
         }
     }
 }
@@ -84,36 +74,38 @@ impl Account {
     }
 }
 
+pub struct Category {
+    pub id: i64,
+    pub kind: Kind,
+    pub name: String,
+}
+
 pub struct Entry {
     pub id: i64,
     pub account: usize,
     pub date: String,
     pub time: Option<String>,
-    pub kind: Kind,
-    pub category: String,
+    pub category: usize,
     pub amount: i64,
-}
-
-impl Entry {
-    pub(crate) fn signed_amount(&self) -> i128 {
-        let amount = i128::from(self.amount);
-        match self.kind {
-            Kind::Income => amount,
-            Kind::Expense => -amount,
-        }
-    }
 }
 
 #[derive(Default)]
 pub struct Journal {
     pub accounts: Vec<Account>,
+    pub categories: Vec<Category>,
     pub entries: Vec<Entry>,
 }
 
 impl Journal {
+    pub(crate) fn category_index(&self, id: i64) -> Option<usize> {
+        self.categories
+            .binary_search_by_key(&id, |category| category.id)
+            .ok()
+    }
+
     pub(super) fn record(&mut self, entry: Entry) {
         let account = &mut self.accounts[entry.account];
-        account.balance += entry.signed_amount();
+        account.balance += self.categories[entry.category].kind.signed_amount(entry.amount);
         account.has_entries = true;
         self.entries.push(entry);
     }
@@ -124,6 +116,7 @@ pub enum Change<'a> {
     EditAccount(i64, &'a str, &'a str),
     ArchiveAccount(i64, bool),
     DeleteAccount(i64),
+    AddCategory(Kind, &'a str),
     AddEntry {
         account_id: i64,
         kind: Kind,
@@ -135,16 +128,25 @@ pub enum Change<'a> {
     DeleteEntry(i64),
 }
 
+pub(super) fn category_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("Введите название категории.");
+    }
+    if name.chars().any(char::is_control) {
+        bail!("Название категории должно быть одной строкой без управляющих символов.");
+    }
+    Ok(name)
+}
+
 pub(super) fn validate_entry<'a>(
-    kind: Kind,
     date: &'a str,
     time: &'a str,
     amount: &str,
-    category: &str,
 ) -> Result<(&'a str, &'a str, i64)> {
     let date = date.trim();
     if parse_date(date).is_none() {
-        return Err("Укажите дату в формате ГГГГ-ММ-ДД.".into());
+        bail!("Укажите дату в формате ГГГГ-ММ-ДД.");
     }
     let time = time.trim();
     if !matches!(
@@ -152,14 +154,11 @@ pub(super) fn validate_entry<'a>(
         [b'0'..=b'2', b'0'..=b'9', b':', b'0'..=b'5', b'0'..=b'9']
     ) || time >= "24:00"
     {
-        return Err("Укажите время в формате ЧЧ:ММ (от 00:00 до 23:59).".into());
+        bail!("Укажите время в формате ЧЧ:ММ (от 00:00 до 23:59).");
     }
     let amount = parse_amount(amount.trim())
         .filter(|&amount| amount > 0)
-        .ok_or("Введите положительную сумму, не более двух знаков после запятой.")?;
-    if !kind.categories().contains(&category) {
-        return Err("Выберите категорию для этой операции.".into());
-    }
+        .context("Введите положительную сумму, не более двух знаков после запятой.")?;
     Ok((date, time, amount))
 }
 
@@ -179,7 +178,7 @@ pub(super) fn parse_date(date: &str) -> Option<NaiveDate> {
 pub(super) fn account_name(name: &str) -> Result<&str> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Введите имя счёта.".into());
+        bail!("Введите имя счёта.");
     }
     Ok(name)
 }
@@ -189,9 +188,8 @@ pub(super) fn opening_balance(text: &str) -> Result<i64> {
     if text.is_empty() {
         return Ok(0);
     }
-    parse_amount(text).ok_or(
-        "Введите начальный остаток числом, не более двух знаков после запятой.".into(),
-    )
+    parse_amount(text)
+        .context("Введите начальный остаток числом, не более двух знаков после запятой.")
 }
 
 fn parse_amount(text: &str) -> Option<i64> {
