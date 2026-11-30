@@ -101,8 +101,16 @@ impl Keeper {
 
     pub(super) fn entries(&mut self, ui: &mut egui::Ui) {
         ui.heading("Операции");
+        if self.analysis.report.error.is_some() {
+            return;
+        }
         if self.journal.entries.is_empty() {
             ui.weak("Здесь появятся добавленные доходы и расходы.");
+            return;
+        }
+        let rows = &self.analysis.report.rows;
+        if rows.is_empty() {
+            ui.weak("Нет операций по выбранным фильтрам.");
             return;
         }
         TableBuilder::new(ui)
@@ -122,8 +130,8 @@ impl Keeper {
                 }
             })
             .body(|body| {
-                body.rows(30.0, self.journal.entries.len(), |mut row| {
-                    let entry = &self.journal.entries[row.index()];
+                body.rows(30.0, rows.len(), |mut row| {
+                    let entry = &self.journal.entries[rows[row.index()]];
                     row.col(|ui| {
                         ui.label(&entry.date);
                     });

@@ -73,26 +73,9 @@ pub struct Entry {
 }
 
 #[derive(Default)]
-pub struct Totals {
-    pub income: i128,
-    pub expense: i128,
-}
-
-#[derive(Default)]
 pub struct Journal {
     pub accounts: Vec<Account>,
     pub entries: Vec<Entry>,
-    totals: [Option<Totals>; Currency::ALL.len()],
-}
-
-impl Journal {
-    pub fn totals(&self, currency: Currency) -> Option<&Totals> {
-        self.totals[currency as usize].as_ref()
-    }
-
-    pub(super) fn totals_mut(&mut self, currency: Currency) -> &mut Totals {
-        self.totals[currency as usize].get_or_insert_with(Totals::default)
-    }
 }
 
 pub enum Change<'a> {
@@ -117,14 +100,7 @@ pub(super) fn validate_entry<'a>(
     category: &str,
 ) -> Result<(&'a str, i64)> {
     let date = date.trim();
-    if date.len() != 10
-        || date.starts_with("0000")
-        || !date.bytes().enumerate().all(|(index, byte)| match index {
-            4 | 7 => byte == b'-',
-            _ => byte.is_ascii_digit(),
-        })
-        || NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err()
-    {
+    if parse_date(date).is_none() {
         return Err("Укажите дату в формате ГГГГ-ММ-ДД.".into());
     }
     let amount = parse_amount(amount)
@@ -133,6 +109,19 @@ pub(super) fn validate_entry<'a>(
         return Err("Выберите категорию для этой операции.".into());
     }
     Ok((date, amount))
+}
+
+pub(super) fn parse_date(date: &str) -> Option<NaiveDate> {
+    if date.len() != 10
+        || date.starts_with("0000")
+        || !date.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+    {
+        return None;
+    }
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
 }
 
 pub(super) fn account_name(name: &str) -> Result<&str> {

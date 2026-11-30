@@ -1,4 +1,6 @@
 use super::{Change, Currency, Kind, Ledger, Result, migrations};
+use super::report::{Filters, Period, Report};
+use chrono::NaiveDate;
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -36,20 +38,11 @@ fn persists_accounts_and_entries_and_protects_their_history() -> Result<()> {
     let journal = ledger.read()?;
     assert_eq!(&journal.accounts[0].name, "Основной");
     assert!(journal.accounts[0].archived);
-    let totals = journal.totals(Currency::Rur).unwrap();
-    assert_eq!(
-        (totals.income, totals.expense, journal.accounts[0].balance),
-        (12_030, 2_015, 10_015)
-    );
+    assert_eq!(journal.accounts[0].balance, 10_015);
     assert_eq!(&journal.entries[0].category, "Продукты");
     let journal = ledger.change(Change::DeleteEntry(journal.entries[0].id))?;
-    assert_eq!(
-        (
-            journal.totals(Currency::Rur).unwrap().expense,
-            journal.accounts[0].balance
-        ),
-        (0, 12_030)
-    );
+    assert_eq!(journal.accounts[0].balance, 12_030);
+    assert_eq!(journal.entries[0].amount, 12_030);
     ledger.change(Change::DeleteEntry(journal.entries[0].id))?;
     assert!(
         ledger
@@ -113,7 +106,6 @@ fn upgrades_legacy_databases_to_rur_without_losing_history() -> Result<()> {
         assert!(account.archived);
         assert_eq!(account.currency, Currency::Rur);
         assert_eq!((journal.entries[0].id, account.balance), (19, 7500));
-        assert_eq!(journal.totals(Currency::Rur).unwrap().income, 7500);
         assert_eq!(
             schema_version(&Connection::open(&path)?)?,
             migrations::ALL.len() as i64
@@ -153,14 +145,79 @@ fn keeps_balances_and_totals_separate_by_currency() -> Result<()> {
     ]) {
         assert_eq!((account.currency, account.balance), expected);
     }
+    let mut report = Report::default();
+    report.rebuild(&journal, &Filters::default(), NaiveDate::MIN);
     for (currency, expected) in [
         (Currency::Rur, (10_000, 250)),
         (Currency::Usd, (0, 5_012)),
         (Currency::Eur, (4_012, 0)),
     ] {
-        let totals = journal.totals(currency).unwrap();
+        let totals = report.totals(currency).unwrap();
         assert_eq!((totals.income, totals.expense), expected);
     }
+    Ok(())
+}
+
+#[test]
+fn filters_date_kind_and_category_before_summing_by_currency() -> Result<()> {
+    let mut ledger = Ledger::open(Path::new(":memory:"))?;
+    let rur = ledger
+        .change(Change::AddAccount("Карта", Currency::Rur))?
+        .accounts[0]
+        .id;
+    let usd = ledger
+        .change(Change::AddAccount("Доллары", Currency::Usd))?
+        .accounts[1]
+        .id;
+    for (account_id, date, kind, category, amount) in [
+        (rur, "2026-01-31", Kind::Expense, "Кафе", "100"),
+        (rur, "2026-02-01", Kind::Expense, "Кафе", "10"),
+        (rur, "2026-02-02", Kind::Income, "Другое", "50"),
+        (rur, "2026-02-02", Kind::Expense, "Другое", "20"),
+        (usd, "2026-02-03", Kind::Expense, "Кафе", "5"),
+        (usd, "2026-02-04", Kind::Expense, "Кафе", "200"),
+    ] {
+        ledger.change(Change::AddEntry {
+            account_id,
+            kind,
+            date,
+            category,
+            amount,
+        })?;
+    }
+    let journal = ledger.read()?;
+    let today = NaiveDate::from_ymd_opt(2026, 2, 3).unwrap();
+    let mut filters = Filters::default();
+    filters.period = Period::Custom;
+    filters.from = "2026-02-01".into();
+    filters.to = "2026-02-03".into();
+    filters.hidden_categories(Kind::Expense).insert("Другое");
+
+    let mut report = Report::default();
+    report.rebuild(&journal, &filters, today);
+    let rur = report.totals(Currency::Rur).unwrap();
+    assert_eq!((rur.income, rur.expense), (5_000, 1_000));
+    assert_eq!(report.totals(Currency::Usd).unwrap().expense, 500);
+
+    filters.kind = Some(Kind::Expense);
+    report.rebuild(&journal, &filters, today);
+    let dates: Vec<_> = report.rows.iter().map(|&row| journal.entries[row].date.as_str()).collect();
+    assert_eq!(dates, ["2026-02-03", "2026-02-01"]);
+    let rur = report.totals(Currency::Rur).unwrap();
+    assert_eq!((rur.income, rur.expense), (0, 1_000));
+    assert_eq!(report.totals(Currency::Usd).unwrap().expense, 500);
+
+    filters.kind = Some(Kind::Income);
+    report.rebuild(&journal, &filters, today);
+    assert_eq!(journal.entries[report.rows[0]].category, "Другое");
+    assert_eq!(report.totals(Currency::Rur).unwrap().income, 5_000);
+    assert!(report.totals(Currency::Usd).is_none());
+
+    filters.from = "2026-02-04".into();
+    report.rebuild(&journal, &filters, today);
+    assert!(report.error.is_some());
+    assert!(report.rows.is_empty());
+    assert!(report.totals(Currency::Rur).is_none());
     Ok(())
 }
 

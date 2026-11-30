@@ -1,5 +1,6 @@
 mod migrations;
 mod model;
+pub(crate) mod report;
 mod sqlite;
 
 #[cfg(test)]

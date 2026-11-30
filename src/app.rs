@@ -1,6 +1,8 @@
 mod accounts;
+mod analysis;
 mod entries;
 
+use self::analysis::Analysis;
 use crate::ledger::{self, Change, Currency, Journal, Kind, Ledger};
 use chrono::Local;
 use eframe::egui;
@@ -23,6 +25,7 @@ pub(crate) fn run(ledger: Ledger) -> ledger::Result<()> {
 struct Keeper {
     ledger: Ledger,
     journal: Journal,
+    analysis: Analysis,
     account_name: String,
     account_currency: Currency,
     editing_account: Option<i64>,
@@ -48,6 +51,7 @@ impl Keeper {
         Ok(Self {
             ledger,
             journal,
+            analysis: Analysis::default(),
             account_name: String::new(),
             account_currency: Currency::default(),
             editing_account: None,
@@ -79,6 +83,7 @@ impl Keeper {
                     self.account_name.clear();
                 }
                 self.journal = journal;
+                self.analysis.invalidate();
                 self.error = None;
                 true
             }
@@ -133,33 +138,10 @@ impl eframe::App for Keeper {
             });
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Журнал");
-            ui.weak("Итоги за всё время");
-            ui.add_space(6.0);
-            if self.journal.accounts.is_empty() {
-                ui.weak("Пока нет счетов.");
-            } else {
-                egui::Grid::new("currency-totals")
-                    .spacing([24.0, 6.0])
-                    .show(ui, |ui| {
-                        for label in ["Валюта", "Остаток", "Доходы", "Расходы"] {
-                            ui.strong(label);
-                        }
-                        ui.end_row();
-                        for currency in Currency::ALL {
-                            if let Some(totals) = self.journal.totals(currency) {
-                                ui.strong(currency.code());
-                                ui.monospace(format_amount(totals.income - totals.expense));
-                                ui.monospace(format_amount(totals.income));
-                                ui.monospace(format_amount(totals.expense));
-                                ui.end_row();
-                            }
-                        }
-                    });
-            }
+            self.entry_form(ui);
             ui.add_space(10.0);
             ui.separator();
-            self.entry_form(ui);
+            self.analysis.show(ui, &self.journal);
             ui.add_space(10.0);
             ui.separator();
             self.entries(ui);

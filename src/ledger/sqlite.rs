@@ -108,12 +108,10 @@ impl Ledger {
         let mut accounts =
             db.prepare("select id, name, archived, currency from accounts order by id")?;
         let accounts = accounts.query_map([], |row| {
-            let currency = row.get(3)?;
-            journal.totals_mut(currency);
             Ok(Account {
                 id: row.get(0)?,
                 name: row.get(1)?,
-                currency,
+                currency: row.get(3)?,
                 archived: row.get(2)?,
                 balance: 0,
                 has_entries: false,
@@ -135,14 +133,11 @@ impl Ledger {
             let amount: i64 = row.get(5)?;
             let total = i128::from(amount);
             account.has_entries = true;
-            let currency = account.currency;
             let kind = if row.get(3)? {
                 account.balance += total;
-                journal.totals_mut(currency).income += total;
                 Kind::Income
             } else {
                 account.balance -= total;
-                journal.totals_mut(currency).expense += total;
                 Kind::Expense
             };
             journal.entries.push(Entry {
