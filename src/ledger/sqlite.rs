@@ -4,7 +4,7 @@ use super::model::{
     validate_entry,
 };
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, MAIN_DB, OpenFlags, params};
 use std::path::Path;
 
 pub struct Ledger(Connection);
@@ -22,9 +22,71 @@ impl FromSql for Currency {
 impl Ledger {
     pub fn open(path: &Path) -> Result<Self> {
         let mut db = Connection::open(path)?;
-        db.pragma_update(None, "foreign_keys", true)?;
-        migrations::apply(&mut db, migrations::ALL)?;
+        Self::configure(&db)?;
+        migrations::apply(&mut db, migrations::ALL, |_| Ok(()))?;
         Ok(Self(db))
+    }
+
+    pub(crate) fn open_existing(path: &Path) -> Result<(Self, Journal)> {
+        let mut db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        if db.is_readonly(MAIN_DB)? {
+            return Err("Для рабочей базы нужен доступ на запись.".into());
+        }
+        Self::configure(&db)?;
+        let tables: i64 = db.query_row(
+            "select count(*) from sqlite_schema
+             where type = 'table' and name in ('accounts', 'entries')",
+            [],
+            |row| row.get(0),
+        )?;
+        if tables != 2 {
+            return Err("В файле нет таблиц журнала Keeper.".into());
+        }
+        let journal = migrations::apply(&mut db, migrations::ALL, Self::read_journal)?;
+        Ok((Self(db), journal))
+    }
+
+    pub(crate) fn import(source: &Path, destination: &Path) -> Result<(Self, Journal)> {
+        let source = Connection::open_with_flags(
+            source,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        source.backup(MAIN_DB, destination, None)?;
+        let (ledger, journal) = Self::open_existing(destination)?;
+        let check: String = ledger
+            .0
+            .pragma_query_value(None, "quick_check", |row| row.get(0))?;
+        if check != "ok" {
+            return Err(format!("Проверка целостности базы не пройдена: {check}").into());
+        }
+        Ok((ledger, journal))
+    }
+
+    pub(crate) fn export(&self, path: &Path) -> Result<()> {
+        let folder = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let copy = tempfile::NamedTempFile::new_in(folder)?;
+        self.0.backup(MAIN_DB, copy.path(), None)?;
+        copy.as_file().sync_all()?;
+        copy.persist_noclobber(path).map_err(|error| {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                "Файл уже существует. Укажите новое имя.".into()
+            } else {
+                Box::<dyn std::error::Error>::from(error)
+            }
+        })?;
+        Ok(())
+    }
+
+    fn configure(db: &Connection) -> Result<()> {
+        db.pragma_update(None, "trusted_schema", false)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        Ok(())
     }
 
     pub fn read(&mut self) -> Result<Journal> {

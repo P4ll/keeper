@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, FontId, Stroke, TextStyle};
+use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 
 pub(super) const PAPER: Color32 = Color32::from_rgb(249, 247, 242);
 pub(super) const SIDEBAR: Color32 = Color32::from_rgb(238, 235, 228);
@@ -11,6 +11,20 @@ const HIGHLIGHT: Color32 = Color32::from_rgb(222, 235, 226);
 
 pub(super) fn install(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Light);
+    let mut fonts = FontDefinitions::default();
+    for (family, name, file) in [
+        (FontFamily::Proportional, "SF Pro", "SFNS.ttf"),
+        (FontFamily::Monospace, "Menlo", "Menlo.ttc"),
+    ] {
+        if let Ok(bytes) = std::fs::read(format!("/System/Library/Fonts/{file}")) {
+            fonts
+                .font_data
+                .insert(name.into(), FontData::from_owned(bytes).into());
+            fonts.families.get_mut(&family).unwrap().insert(0, name.into());
+        }
+    }
+    ctx.set_fonts(fonts);
+
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 5.0);
     style.spacing.interact_size.y = 24.0;

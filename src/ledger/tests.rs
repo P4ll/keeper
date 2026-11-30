@@ -117,7 +117,7 @@ fn upgrades_legacy_databases_without_inventing_entry_times() -> Result<()> {
         db.execute_batch(include_str!("../../tests/fixtures/ledger_v0.sql"))?;
         db.pragma_update(None, "user_version", version.min(1))?;
         if version >= 2 {
-            migrations::apply(&mut db, &migrations::ALL[..version as usize])?;
+            migrations::apply(&mut db, &migrations::ALL[..version as usize], |_| Ok(()))?;
         }
         drop(db);
 
@@ -339,9 +339,9 @@ fn applies_only_pending_migrations_and_rolls_back_the_whole_upgrade_on_failure()
     let second = "alter table records add column amount integer not null default 0;";
     let broken = "update records set amount = 9000; alter table missing rename to unused;";
     let third = "update records set amount = 7500 where id = 1;";
-    migrations::apply(&mut db, &[first])?;
+    migrations::apply(&mut db, &[first], |_| Ok(()))?;
 
-    assert!(migrations::apply(&mut db, &[first, second, broken]).is_err());
+    assert!(migrations::apply(&mut db, &[first, second, broken], |_| Ok(())).is_err());
     assert_eq!(schema_version(&db)?, 1);
     let amount_columns: i64 = db.query_row(
         "select count(*) from pragma_table_info('records') where name = 'amount'",
@@ -350,8 +350,8 @@ fn applies_only_pending_migrations_and_rolls_back_the_whole_upgrade_on_failure()
     )?;
     assert_eq!(amount_columns, 0);
 
-    migrations::apply(&mut db, &[first, second, third])?;
-    migrations::apply(&mut db, &[first, second, third])?;
+    migrations::apply(&mut db, &[first, second, third], |_| Ok(()))?;
+    migrations::apply(&mut db, &[first, second, third], |_| Ok(()))?;
     let amount: i64 = db.query_row("select amount from records where id = 1", [], |row| {
         row.get(0)
     })?;

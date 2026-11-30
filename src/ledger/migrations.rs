@@ -8,7 +8,11 @@ pub(super) const ALL: &[&str] = &[
     include_str!("../../migrations/0004_account_opening_balance.sql"),
 ];
 
-pub(super) fn apply(db: &mut Connection, migrations: &[&str]) -> Result<()> {
+pub(super) fn apply<T>(
+    db: &mut Connection,
+    migrations: &[&str],
+    validate: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
     // Lock before reading the version so two processes cannot apply the same migration.
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -27,6 +31,7 @@ pub(super) fn apply(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     if version != latest {
         tx.pragma_update(None, "user_version", latest)?;
     }
+    let result = validate(&tx)?;
     tx.commit()?;
-    Ok(())
+    Ok(result)
 }

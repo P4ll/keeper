@@ -5,9 +5,13 @@ edition = "2024"
 
 [dependencies]
 chrono = "0.4"
+csv = "1.4"
 eframe = { version = "0.33", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
 egui_extras = { version = "0.33", default-features = false }
-rusqlite = { version = "0.38", features = ["bundled"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+rusqlite = { version = "0.38", features = ["backup", "bundled"] }
+rust_xlsxwriter = "0.105"
+tempfile = "3"
 
 [dev-dependencies]
-tempfile = "3"
+calamine = "0.39"

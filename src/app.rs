@@ -1,15 +1,24 @@
 mod accounts;
 mod analysis;
 mod entries;
+mod export;
+mod settings;
 mod theme;
 
 use self::analysis::Analysis;
+use self::settings::Settings;
 use crate::ledger::{self, Change, Currency, Journal, Kind, Ledger};
 use chrono::Local;
 use eframe::egui;
+use std::path::PathBuf;
 
-pub(crate) fn run(ledger: Ledger) -> ledger::Result<()> {
-    let app = Keeper::open(ledger)?;
+pub(crate) fn run(dir: PathBuf) -> ledger::Result<()> {
+    let (settings, keeper) = Settings::load(dir)?;
+    let app = App {
+        show_settings: keeper.is_none(),
+        keeper,
+        settings,
+    };
     eframe::run_native(
         "Keeper",
         eframe::NativeOptions {
@@ -24,6 +33,26 @@ pub(crate) fn run(ledger: Ledger) -> ledger::Result<()> {
         }),
     )?;
     Ok(())
+}
+
+struct App {
+    keeper: Option<Keeper>,
+    settings: Settings,
+    show_settings: bool,
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let was_open = self.show_settings;
+        if self.show_settings {
+            self.show_settings = !self.settings.show(ctx, &mut self.keeper);
+        } else if let Some(keeper) = &mut self.keeper {
+            self.show_settings = keeper.show(ctx);
+        }
+        if self.show_settings != was_open {
+            ctx.request_repaint();
+        }
+    }
 }
 
 struct Keeper {
@@ -53,9 +82,13 @@ enum Removal {
 impl Keeper {
     fn open(mut ledger: Ledger) -> ledger::Result<Self> {
         let journal = ledger.read()?;
+        Ok(Self::new(ledger, journal))
+    }
+
+    fn new(ledger: Ledger, journal: Journal) -> Self {
         let entry_account = first_active_account(&journal);
         let now = Local::now();
-        Ok(Self {
+        Self {
             ledger,
             journal,
             analysis: Analysis::default(),
@@ -71,7 +104,7 @@ impl Keeper {
             entry_category: None,
             removal: None,
             error: None,
-        })
+        }
     }
 
     fn accept(&mut self, result: ledger::Result<Journal>) -> bool {
@@ -131,10 +164,8 @@ impl Keeper {
             self.removal = None;
         }
     }
-}
 
-impl eframe::App for Keeper {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn show(&mut self, ctx: &egui::Context) -> bool {
         egui::SidePanel::left("accounts")
             .exact_width(255.0)
             .frame(
@@ -150,11 +181,19 @@ impl eframe::App for Keeper {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             });
         }
-        egui::CentralPanel::default()
+        let open_settings = egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(18))
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new("Личные финансы").small().color(theme::INCOME));
-                ui.heading(egui::RichText::new("Журнал").size(29.0));
+                let open_settings = ui
+                    .horizontal(|ui| {
+                        ui.heading(egui::RichText::new("Журнал").size(29.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.button("Настройки").clicked()
+                        })
+                        .inner
+                    })
+                    .inner;
                 ui.add_space(7.0);
                 egui::Frame::group(ui.style())
                     .fill(egui::Color32::WHITE)
@@ -170,8 +209,11 @@ impl eframe::App for Keeper {
                 ui.add_space(6.0);
                 ui.separator();
                 self.entries(ui);
-            });
+                open_settings
+            })
+            .inner;
         self.confirm_removal(ctx);
+        open_settings
     }
 }
 

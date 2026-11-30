@@ -1,15 +1,18 @@
+use super::export::{self, ExportFormat};
 use super::{format_amount, theme};
 use crate::ledger::report::{Filters, Period, Report};
 use crate::ledger::{Currency, Journal, Kind};
 use chrono::{Local, NaiveDate};
 use eframe::egui;
 use egui::containers::menu::{MenuButton, MenuConfig};
+use std::path::PathBuf;
 
 #[derive(Default)]
 pub(super) struct Analysis {
     filters: Filters,
     pub(super) report: Report,
     as_of: Option<NaiveDate>,
+    export_status: Option<Result<PathBuf, String>>,
 }
 
 impl Analysis {
@@ -18,7 +21,26 @@ impl Analysis {
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, journal: &Journal) {
-        ui.heading("Аналитика");
+        let export_format = ui
+            .horizontal(|ui| {
+                ui.heading("Аналитика");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    MenuButton::new("Экспорт…")
+                        .ui(ui, |ui| {
+                            for format in ExportFormat::ALL {
+                                if ui.button(format.label()).clicked() {
+                                    ui.close();
+                                    return Some(format);
+                                }
+                            }
+                            None
+                        })
+                        .1
+                        .and_then(|response| response.inner)
+                })
+                .inner
+            })
+            .inner;
         ui.add_space(3.0);
         let changed = self.controls(ui);
         let today = Local::now().date_naive();
@@ -27,6 +49,32 @@ impl Analysis {
             self.as_of = Some(today);
         }
 
+        if let Some(format) = export_format {
+            self.export_status = None;
+            if self.report.error.is_none()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_title("Экспорт аналитики Keeper")
+                    .set_file_name(format!("keeper-{today}.{}", format.extension()))
+                    .add_filter(format.label(), &[format.extension()])
+                    .save_file()
+            {
+                self.export_status = Some(match export::save(&path, format, journal, &self.report) {
+                    Ok(()) => Ok(path),
+                    Err(error) => Err(format!("Не удалось экспортировать: {error}")),
+                });
+            }
+        }
+        if let Some(status) = &self.export_status {
+            match status {
+                Ok(path) => {
+                    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                    ui.weak(format!("Сохранено: {name}"));
+                }
+                Err(error) => {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+            }
+        }
         if let Some(error) = self.report.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         } else if !self.report.rows.is_empty() {
