@@ -1,0 +1,13 @@
+[package]
+name = "keeper"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+chrono = "0.4"
+eframe = { version = "0.33", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+egui_extras = { version = "0.33", default-features = false }
+rusqlite = { version = "0.38", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
