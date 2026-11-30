@@ -7,20 +7,28 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-const OPERATIONS: [&str; 7] = ["Дата", "Время", "Счёт", "Тип", "Категория", "Валюта", "Сумма"];
+const OPERATIONS: [&str; 7] = [
+    "Дата",
+    "Время",
+    "Счёт",
+    "Тип",
+    "Категория",
+    "Валюта",
+    "Сумма",
+];
 const TOTALS: [&str; 4] = ["Валюта", "Доходы", "Расходы", "Разница"];
 
-#[derive(Clone, Copy)]
-pub(super) enum ExportFormat {
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ExportFormat {
     Csv,
     Xlsx,
     Text,
 }
 
 impl ExportFormat {
-    pub(super) const ALL: [Self; 3] = [Self::Csv, Self::Xlsx, Self::Text];
+    pub(crate) const ALL: [Self; 3] = [Self::Csv, Self::Xlsx, Self::Text];
 
-    pub(super) fn extension(self) -> &'static str {
+    pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Csv => "csv",
             Self::Xlsx => "xlsx",
@@ -28,7 +36,7 @@ impl ExportFormat {
         }
     }
 
-    pub(super) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Csv => "Таблица CSV (.csv)",
             Self::Xlsx => "Книга Excel (.xlsx)",
@@ -125,7 +133,9 @@ fn csv(file: &mut File, journal: &Journal, report: &Report) -> Result<()> {
         // Quoting CSV fields does not prevent spreadsheets from evaluating formulas.
         for (index, literal) in [2, 4].into_iter().zip(&mut literals) {
             let field = fields[index];
-            if field.trim_start().starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
+            if field
+                .trim_start()
+                .starts_with(['=', '+', '-', '@', '＝', '＋', '－', '＠'])
                 || field.starts_with(['\t', '\r', '\n'])
             {
                 literal.clear();
