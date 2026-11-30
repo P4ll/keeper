@@ -5,5 +5,5 @@ mod sqlite;
 #[cfg(test)]
 mod tests;
 
-pub use model::{Change, Journal, Kind, Result};
+pub use model::{Change, Currency, Journal, Kind, Result};
 pub use sqlite::Ledger;

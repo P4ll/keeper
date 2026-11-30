@@ -1,4 +1,4 @@
-use super::{Change, Kind, Ledger, Result, migrations};
+use super::{Change, Currency, Kind, Ledger, Result, migrations};
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -7,7 +7,7 @@ fn persists_accounts_and_entries_and_protects_their_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("keeper.sqlite3");
     let mut ledger = Ledger::open(&path)?;
-    let journal = ledger.change(Change::AddAccount(" Карта "))?;
+    let journal = ledger.change(Change::AddAccount(" Карта ", Currency::Rur))?;
     let id = journal.accounts[0].id;
     let entry = |kind, date, amount, category| Change::AddEntry {
         account_id: id,
@@ -36,13 +36,20 @@ fn persists_accounts_and_entries_and_protects_their_history() -> Result<()> {
     let journal = ledger.read()?;
     assert_eq!(&journal.accounts[0].name, "Основной");
     assert!(journal.accounts[0].archived);
+    let totals = journal.totals(Currency::Rur).unwrap();
     assert_eq!(
-        (journal.income, journal.expense, journal.accounts[0].balance),
+        (totals.income, totals.expense, journal.accounts[0].balance),
         (12_030, 2_015, 10_015)
     );
     assert_eq!(&journal.entries[0].category, "Продукты");
     let journal = ledger.change(Change::DeleteEntry(journal.entries[0].id))?;
-    assert_eq!((journal.expense, journal.accounts[0].balance), (0, 12_030));
+    assert_eq!(
+        (
+            journal.totals(Currency::Rur).unwrap().expense,
+            journal.accounts[0].balance
+        ),
+        (0, 12_030)
+    );
     ledger.change(Change::DeleteEntry(journal.entries[0].id))?;
     assert!(
         ledger
@@ -56,7 +63,10 @@ fn persists_accounts_and_entries_and_protects_their_history() -> Result<()> {
 #[test]
 fn rejects_invalid_dates_categories_and_amounts_without_writing() -> Result<()> {
     let mut ledger = Ledger::open(Path::new(":memory:"))?;
-    let id = ledger.change(Change::AddAccount("Наличные"))?.accounts[0].id;
+    let id = ledger
+        .change(Change::AddAccount("Наличные", Currency::Rur))?
+        .accounts[0]
+        .id;
     for (date, amount, category) in [
         ("2026-02-29", "1", "Кафе"),
         ("2026-2-01", "1", "Кафе"),
@@ -88,22 +98,69 @@ fn rejects_invalid_dates_categories_and_amounts_without_writing() -> Result<()> 
 }
 
 #[test]
-fn upgrades_an_unversioned_database_without_losing_its_history() -> Result<()> {
+fn upgrades_legacy_databases_to_rur_without_losing_history() -> Result<()> {
+    for version in [0, 1] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("keeper.sqlite3");
+        let db = Connection::open(&path)?;
+        db.execute_batch(include_str!("../../tests/fixtures/ledger_v0.sql"))?;
+        db.pragma_update(None, "user_version", version)?;
+        drop(db);
+
+        let journal = Ledger::open(&path)?.read()?;
+        let account = &journal.accounts[0];
+        assert_eq!((account.id, account.name.as_str()), (7, "Старая карта"));
+        assert!(account.archived);
+        assert_eq!(account.currency, Currency::Rur);
+        assert_eq!((journal.entries[0].id, account.balance), (19, 7500));
+        assert_eq!(journal.totals(Currency::Rur).unwrap().income, 7500);
+        assert_eq!(
+            schema_version(&Connection::open(&path)?)?,
+            migrations::ALL.len() as i64
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn keeps_balances_and_totals_separate_by_currency() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("keeper.sqlite3");
-    let db = Connection::open(&path)?;
-    db.execute_batch(include_str!("../../tests/fixtures/ledger_v0.sql"))?;
-    drop(db);
+    let mut ledger = Ledger::open(&path)?;
+    for (name, currency, kind, amount, category) in [
+        ("Карта", Currency::Rur, Kind::Income, "100", "Зарплата"),
+        ("Касса", Currency::Rur, Kind::Expense, "2.50", "Кафе"),
+        ("Доллары", Currency::Usd, Kind::Expense, "50.12", "Кафе"),
+        ("Евро", Currency::Eur, Kind::Income, "40.12", "Подарки"),
+    ] {
+        let journal = ledger.change(Change::AddAccount(name, currency))?;
+        ledger.change(Change::AddEntry {
+            account_id: journal.accounts.last().unwrap().id,
+            kind,
+            date: "2026-02-01",
+            amount,
+            category,
+        })?;
+    }
+    drop(ledger);
 
     let journal = Ledger::open(&path)?.read()?;
-    let account = &journal.accounts[0];
-    assert_eq!((account.id, account.name.as_str()), (7, "Старая карта"));
-    assert!(account.archived);
-    assert_eq!((journal.entries[0].id, account.balance), (19, 7500));
-    assert_eq!(
-        schema_version(&Connection::open(&path)?)?,
-        migrations::ALL.len() as i64
-    );
+    for (account, expected) in journal.accounts.iter().zip([
+        (Currency::Rur, 10_000),
+        (Currency::Rur, -250),
+        (Currency::Usd, -5_012),
+        (Currency::Eur, 4_012),
+    ]) {
+        assert_eq!((account.currency, account.balance), expected);
+    }
+    for (currency, expected) in [
+        (Currency::Rur, (10_000, 250)),
+        (Currency::Usd, (0, 5_012)),
+        (Currency::Eur, (4_012, 0)),
+    ] {
+        let totals = journal.totals(currency).unwrap();
+        assert_eq!((totals.income, totals.expense), expected);
+    }
     Ok(())
 }
 

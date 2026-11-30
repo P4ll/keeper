@@ -6,10 +6,15 @@ use egui_extras::{Column, TableBuilder};
 impl Keeper {
     pub(super) fn entry_form(&mut self, ui: &mut egui::Ui) {
         ui.heading("Новая операция");
-        if self.entry_account.is_none() {
+        let Some(mut account) = self
+            .journal
+            .accounts
+            .iter()
+            .find(|account| Some(account.id) == self.entry_account)
+        else {
             ui.weak("Создайте или верните из архива счёт, чтобы добавить операцию.");
             return;
-        }
+        };
         let previous_kind = self.entry_kind;
         ui.horizontal(|ui| {
             ui.radio_value(&mut self.entry_kind, Kind::Expense, Kind::Expense.label());
@@ -21,27 +26,22 @@ impl Keeper {
 
         ui.columns(2, |cols| {
             let label = cols[0].label("Счёт");
-            let selected = self
-                .journal
-                .accounts
-                .iter()
-                .find(|account| Some(account.id) == self.entry_account)
-                .map_or("Выберите счёт", |account| account.name.as_str());
             egui::ComboBox::from_id_salt("entry-account")
                 .width(cols[0].available_width())
                 .truncate()
-                .selected_text(selected)
+                .selected_text(&account.name)
                 .show_ui(&mut cols[0], |ui| {
-                    for account in &self.journal.accounts {
-                        if !account.archived
+                    for candidate in &self.journal.accounts {
+                        if !candidate.archived
                             && ui
                                 .selectable_value(
                                     &mut self.entry_account,
-                                    Some(account.id),
-                                    &account.name,
+                                    Some(candidate.id),
+                                    &candidate.name,
                                 )
                                 .clicked()
                         {
+                            account = candidate;
                             ui.close();
                         }
                     }
@@ -70,7 +70,13 @@ impl Keeper {
             cols[0]
                 .add(egui::TextEdit::singleline(&mut self.entry_date).desired_width(f32::INFINITY))
                 .labelled_by(label.id);
-            let label = cols[1].label("Сумма");
+            let label = cols[1]
+                .horizontal(|ui| {
+                    let label = ui.label("Сумма");
+                    ui.weak(account.currency.code());
+                    label
+                })
+                .inner;
             cols[1]
                 .add(
                     egui::TextEdit::singleline(&mut self.entry_amount)
@@ -79,11 +85,9 @@ impl Keeper {
                 )
                 .labelled_by(label.id);
         });
-        if ui.button("Добавить операцию").clicked()
-            && let Some(account_id) = self.entry_account
-        {
+        if ui.button("Добавить операцию").clicked() {
             let result = self.ledger.change(Change::AddEntry {
-                account_id,
+                account_id: account.id,
                 kind: self.entry_kind,
                 date: &self.entry_date,
                 amount: &self.entry_amount,
@@ -108,9 +112,10 @@ impl Keeper {
             .column(Column::remainder().at_least(115.0).clip(true))
             .column(Column::remainder().at_least(105.0).clip(true))
             .column(Column::exact(115.0).clip(true))
+            .column(Column::exact(54.0))
             .column(Column::exact(72.0))
             .header(24.0, |mut header| {
-                for title in ["Дата", "Счёт", "Категория", "Сумма", ""] {
+                for title in ["Дата", "Счёт", "Категория", "Сумма", "Валюта", ""] {
                     header.col(|ui| {
                         ui.strong(title);
                     });
@@ -146,6 +151,9 @@ impl Keeper {
                             )
                             .truncate(),
                         );
+                    });
+                    row.col(|ui| {
+                        ui.label(self.journal.accounts[entry.account].currency.code());
                     });
                     row.col(|ui| {
                         if ui.small_button("Удалить").clicked() {

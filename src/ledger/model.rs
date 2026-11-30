@@ -34,9 +34,30 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Currency {
+    #[default]
+    Rur,
+    Usd,
+    Eur,
+}
+
+impl Currency {
+    pub const ALL: [Self; 3] = [Self::Rur, Self::Usd, Self::Eur];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Rur => "RUR",
+            Self::Usd => "USD",
+            Self::Eur => "EUR",
+        }
+    }
+}
+
 pub struct Account {
     pub id: i64,
     pub name: String,
+    pub currency: Currency,
     pub archived: bool,
     pub balance: i128,
     pub has_entries: bool,
@@ -52,15 +73,30 @@ pub struct Entry {
 }
 
 #[derive(Default)]
-pub struct Journal {
-    pub accounts: Vec<Account>,
-    pub entries: Vec<Entry>,
+pub struct Totals {
     pub income: i128,
     pub expense: i128,
 }
 
+#[derive(Default)]
+pub struct Journal {
+    pub accounts: Vec<Account>,
+    pub entries: Vec<Entry>,
+    totals: [Option<Totals>; Currency::ALL.len()],
+}
+
+impl Journal {
+    pub fn totals(&self, currency: Currency) -> Option<&Totals> {
+        self.totals[currency as usize].as_ref()
+    }
+
+    pub(super) fn totals_mut(&mut self, currency: Currency) -> &mut Totals {
+        self.totals[currency as usize].get_or_insert_with(Totals::default)
+    }
+}
+
 pub enum Change<'a> {
-    AddAccount(&'a str),
+    AddAccount(&'a str, Currency),
     RenameAccount(i64, &'a str),
     ArchiveAccount(i64, bool),
     DeleteAccount(i64),

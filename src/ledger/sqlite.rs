@@ -1,9 +1,22 @@
 use super::migrations;
-use super::model::{Account, Change, Entry, Journal, Kind, Result, account_name, validate_entry};
+use super::model::{
+    Account, Change, Currency, Entry, Journal, Kind, Result, account_name, validate_entry,
+};
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, params};
 use std::path::Path;
 
 pub struct Ledger(Connection);
+
+impl FromSql for Currency {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let code = value.as_str()?;
+        Currency::ALL
+            .into_iter()
+            .find(|currency| currency.code() == code)
+            .ok_or_else(|| FromSqlError::Other("Неизвестная валюта счёта.".into()))
+    }
+}
 
 impl Ledger {
     pub fn open(path: &Path) -> Result<Self> {
@@ -23,11 +36,11 @@ impl Ledger {
     pub fn change(&mut self, change: Change<'_>) -> Result<Journal> {
         let tx = self.0.transaction()?;
         match change {
-            Change::AddAccount(name) => {
+            Change::AddAccount(name, currency) => {
                 let name = account_name(name)?;
                 if tx.execute(
-                    "insert into accounts (name) values (?1) on conflict(name) do nothing",
-                    [name],
+                    "insert into accounts (name, currency) values (?1, ?2) on conflict(name) do nothing",
+                    params![name, currency.code()],
                 )? == 0
                 {
                     return Err("Счёт с таким именем уже существует.".into());
@@ -91,20 +104,22 @@ impl Ledger {
     }
 
     fn read_journal(db: &Connection) -> Result<Journal> {
-        let mut accounts = db.prepare("select id, name, archived from accounts order by id")?;
+        let mut journal = Journal::default();
+        let mut accounts =
+            db.prepare("select id, name, archived, currency from accounts order by id")?;
         let accounts = accounts.query_map([], |row| {
+            let currency = row.get(3)?;
+            journal.totals_mut(currency);
             Ok(Account {
                 id: row.get(0)?,
                 name: row.get(1)?,
+                currency,
                 archived: row.get(2)?,
                 balance: 0,
                 has_entries: false,
             })
         })?;
-        let mut journal = Journal {
-            accounts: accounts.collect::<rusqlite::Result<_>>()?,
-            ..Journal::default()
-        };
+        journal.accounts = accounts.collect::<rusqlite::Result<_>>()?;
         let mut entries = db.prepare(
             "select id, account_id, date, is_income, category, amount
              from entries order by date desc, id desc",
@@ -120,13 +135,14 @@ impl Ledger {
             let amount: i64 = row.get(5)?;
             let total = i128::from(amount);
             account.has_entries = true;
+            let currency = account.currency;
             let kind = if row.get(3)? {
                 account.balance += total;
-                journal.income += total;
+                journal.totals_mut(currency).income += total;
                 Kind::Income
             } else {
                 account.balance -= total;
-                journal.expense += total;
+                journal.totals_mut(currency).expense += total;
                 Kind::Expense
             };
             journal.entries.push(Entry {

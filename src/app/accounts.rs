@@ -1,5 +1,5 @@
 use super::{Keeper, Removal, format_amount};
-use crate::ledger::Change;
+use crate::ledger::{Change, Currency};
 use eframe::egui;
 
 impl Keeper {
@@ -19,6 +19,7 @@ impl Keeper {
                         );
                         ui.horizontal(|ui| {
                             ui.monospace(format_amount(account.balance));
+                            ui.weak(account.currency.code());
                             if account.archived {
                                 ui.weak("В архиве");
                             }
@@ -57,6 +58,29 @@ impl Keeper {
         });
         ui.add(egui::TextEdit::singleline(&mut self.account_name).desired_width(f32::INFINITY))
             .labelled_by(label.id);
+        if self.editing_account.is_none() {
+            ui.horizontal(|ui| {
+                let label = ui.label("Валюта");
+                egui::ComboBox::from_id_salt("new-account-currency")
+                    .selected_text(self.account_currency.code())
+                    .show_ui(ui, |ui| {
+                        for currency in Currency::ALL {
+                            if ui
+                                .selectable_value(
+                                    &mut self.account_currency,
+                                    currency,
+                                    currency.code(),
+                                )
+                                .clicked()
+                            {
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+        }
         let (save, cancel) = ui
             .horizontal(|ui| {
                 if self.editing_account.is_some() {
@@ -72,12 +96,13 @@ impl Keeper {
         if save {
             let change = match self.editing_account {
                 Some(id) => Change::RenameAccount(id, &self.account_name),
-                None => Change::AddAccount(&self.account_name),
+                None => Change::AddAccount(&self.account_name, self.account_currency),
             };
             let result = self.ledger.change(change);
             if self.accept(result) {
                 self.editing_account = None;
                 self.account_name.clear();
+                self.account_currency = Currency::default();
             }
         } else if cancel {
             self.editing_account = None;

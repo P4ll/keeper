@@ -1,7 +1,7 @@
 mod accounts;
 mod entries;
 
-use crate::ledger::{self, Change, Journal, Kind, Ledger};
+use crate::ledger::{self, Change, Currency, Journal, Kind, Ledger};
 use chrono::Local;
 use eframe::egui;
 
@@ -24,6 +24,7 @@ struct Keeper {
     ledger: Ledger,
     journal: Journal,
     account_name: String,
+    account_currency: Currency,
     editing_account: Option<i64>,
     entry_account: Option<i64>,
     entry_kind: Kind,
@@ -48,6 +49,7 @@ impl Keeper {
             ledger,
             journal,
             account_name: String::new(),
+            account_currency: Currency::default(),
             editing_account: None,
             entry_account,
             entry_kind: Kind::Expense,
@@ -134,21 +136,27 @@ impl eframe::App for Keeper {
             ui.heading("Журнал");
             ui.weak("Итоги за всё время");
             ui.add_space(6.0);
-            ui.columns(3, |cols| {
-                for (col, (label, amount)) in cols.iter_mut().zip([
-                    ("Остаток", self.journal.income - self.journal.expense),
-                    ("Доходы", self.journal.income),
-                    ("Расходы", self.journal.expense),
-                ]) {
-                    col.label(label);
-                    col.label(
-                        egui::RichText::new(format_amount(amount))
-                            .monospace()
-                            .strong()
-                            .size(20.0),
-                    );
-                }
-            });
+            if self.journal.accounts.is_empty() {
+                ui.weak("Пока нет счетов.");
+            } else {
+                egui::Grid::new("currency-totals")
+                    .spacing([24.0, 6.0])
+                    .show(ui, |ui| {
+                        for label in ["Валюта", "Остаток", "Доходы", "Расходы"] {
+                            ui.strong(label);
+                        }
+                        ui.end_row();
+                        for currency in Currency::ALL {
+                            if let Some(totals) = self.journal.totals(currency) {
+                                ui.strong(currency.code());
+                                ui.monospace(format_amount(totals.income - totals.expense));
+                                ui.monospace(format_amount(totals.income));
+                                ui.monospace(format_amount(totals.expense));
+                                ui.end_row();
+                            }
+                        }
+                    });
+            }
             ui.add_space(10.0);
             ui.separator();
             self.entry_form(ui);

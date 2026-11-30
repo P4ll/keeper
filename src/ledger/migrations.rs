@@ -1,7 +1,10 @@
 use super::model::Result;
 use rusqlite::{Connection, TransactionBehavior};
 
-pub(super) const ALL: &[&str] = &[include_str!("../../migrations/0001_initial.sql")];
+pub(super) const ALL: &[&str] = &[
+    include_str!("../../migrations/0001_initial.sql"),
+    include_str!("../../migrations/0002_account_currency.sql"),
+];
 
 pub(super) fn apply(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     // Lock before reading the version so two processes cannot apply the same migration.
