@@ -5,53 +5,183 @@ mod export;
 mod settings;
 mod theme;
 
-use self::analysis::Analysis;
-use self::settings::Settings;
+use self::accounts::AccountMessage;
+use self::analysis::{Analysis, AnalysisMessage};
+use self::entries::{CATEGORY_INPUT, EntryMessage, HISTORY_SCROLL};
+use self::settings::{Settings, SettingsMessage};
 use crate::ledger::{Change, Currency, Journal, Kind, Ledger};
-use anyhow::{Error, Result};
+use anyhow::Result;
 use chrono::Local;
-use eframe::egui;
-use std::path::PathBuf;
+use iced::event::{self, Event, Status};
+use iced::keyboard::{self, Key, key::Named};
+use iced::widget::{
+    button, center, column, container, mouse_area, opaque, operation, row, rule, space, stack, text,
+};
+use iced::{Center, Color, Element, Fill, Size, Subscription, Task, window};
+use std::{cell::Cell, path::PathBuf};
 
 pub(crate) fn run(dir: PathBuf) -> Result<()> {
     let (settings, keeper) = Settings::load(dir)?;
-    let app = App {
+    let state = Cell::new(Some(App {
         show_settings: keeper.is_none(),
+        categories_open: false,
         keeper,
         settings,
-    };
-    eframe::run_native(
-        "Keeper",
-        eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1080.0, 740.0])
-                .with_min_inner_size([900.0, 630.0]),
-            ..Default::default()
-        },
-        Box::new(|creation| {
-            theme::install(&creation.egui_ctx);
-            Ok(Box::new(app))
-        }),
+    }));
+    let app = iced::application(
+        move || state.take().expect("Keeper boots once"),
+        App::update,
+        App::view,
     )
-    .map_err(|error| Error::msg(error.to_string()))
+    .title("Keeper")
+    .theme(theme::keeper())
+    .settings(theme::settings())
+    .window(window::Settings {
+        size: Size::new(1080.0, 740.0),
+        min_size: Some(Size::new(900.0, 630.0)),
+        ..Default::default()
+    })
+    .subscription(App::subscription);
+    app.run()?;
+    Ok(())
+}
+
+#[derive(Clone)]
+enum Message {
+    Account(AccountMessage),
+    Entry(EntryMessage),
+    Analysis(AnalysisMessage),
+    Settings(SettingsMessage),
+    OpenSettings,
+    ConfirmRemoval,
+    Dismiss,
+    FocusField { backward: bool },
+    Refresh,
 }
 
 struct App {
     keeper: Option<Keeper>,
     settings: Settings,
     show_settings: bool,
+    categories_open: bool,
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let was_open = self.show_settings;
+impl App {
+    fn subscription(&self) -> Subscription<Message> {
+        event::listen_with(|event, status, _| match event {
+            Event::Window(window::Event::Focused) => Some(Message::Refresh),
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                match key.as_ref() {
+                    Key::Named(Named::Escape) => Some(Message::Dismiss),
+                    Key::Named(Named::Tab) if status == Status::Ignored => {
+                        Some(Message::FocusField {
+                            backward: modifiers.shift(),
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
         if self.show_settings {
-            self.show_settings = !self.settings.show(ctx, &mut self.keeper);
-        } else if let Some(keeper) = &mut self.keeper {
-            self.show_settings = keeper.show(ctx);
+            match message {
+                Message::Settings(SettingsMessage::Back) => {
+                    self.show_settings = self.keeper.is_none();
+                }
+                Message::Settings(message) => self.settings.update(message, &mut self.keeper),
+                _ => {}
+            }
+            return Task::none();
         }
-        if self.show_settings != was_open {
-            ctx.request_repaint();
+        let Some(keeper) = &mut self.keeper else {
+            return Task::none();
+        };
+        let modal =
+            self.categories_open || keeper.removal.is_some() || keeper.category_name.is_some();
+        let mut task = Task::none();
+        match message {
+            Message::OpenSettings if !modal => {
+                self.show_settings = true;
+                keeper.entry_scroll = None;
+            }
+            Message::Account(message) if !modal => keeper.update_account(message),
+            Message::Entry(message @ EntryMessage::Scroll(_)) => keeper.update_entry(message),
+            Message::Entry(message) if !modal || keeper.category_name.is_some() => {
+                let was_open = keeper.category_name.is_some();
+                keeper.update_entry(message);
+                if !was_open && keeper.category_name.is_some() {
+                    task = operation::focus(CATEGORY_INPUT);
+                }
+            }
+            Message::Analysis(AnalysisMessage::OpenCategories) if !modal => {
+                self.categories_open = true;
+            }
+            Message::Analysis(AnalysisMessage::CloseCategories) => self.categories_open = false,
+            Message::Analysis(message) if !modal || self.categories_open => {
+                if keeper.analysis.update(message, &keeper.journal) {
+                    keeper.entry_scroll = None;
+                    task = operation::snap_to(HISTORY_SCROLL, operation::RelativeOffset::START);
+                }
+            }
+            Message::ConfirmRemoval => keeper.confirm_removal(),
+            Message::Dismiss => {
+                if keeper.removal.take().is_none() {
+                    if keeper.category_name.is_some() {
+                        keeper.update_entry(EntryMessage::DismissCategory);
+                    } else {
+                        self.categories_open = false;
+                    }
+                }
+            }
+            Message::FocusField { backward } if !modal => {
+                return if backward {
+                    operation::focus_previous()
+                } else {
+                    operation::focus_next()
+                };
+            }
+            _ => {}
+        }
+        keeper.analysis.refresh(&keeper.journal);
+        task
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let Some(keeper) = self.keeper.as_ref().filter(|_| !self.show_settings) else {
+            return self
+                .settings
+                .view(self.keeper.is_some())
+                .map(Message::Settings);
+        };
+        let journal = stack![keeper.view()];
+        let dialog = if let Some(removal) = keeper.removal {
+            Some(removal.view())
+        } else if let Some(name) = &keeper.category_name {
+            Some(keeper.category_form(name).map(Message::Entry))
+        } else if self.categories_open {
+            Some(
+                keeper
+                    .analysis
+                    .category_filters(&keeper.journal)
+                    .map(Message::Analysis),
+            )
+        } else {
+            None
+        };
+        match dialog {
+            Some(dialog) => {
+                let backdrop = mouse_area(
+                    container(space().width(Fill).height(Fill))
+                        .style(|_| container::background(Color::from_rgba(0.0, 0.0, 0.0, 0.32))),
+                )
+                .on_press(Message::Dismiss);
+                let card = container(dialog).padding(18).width(380).style(theme::card);
+                journal.push(backdrop).push(center(opaque(card))).into()
+            }
+            None => journal.into(),
         }
     }
 }
@@ -70,6 +200,7 @@ struct Keeper {
     entry_time: String,
     entry_amount: String,
     entry_category: Option<i64>,
+    entry_scroll: Option<iced::widget::scrollable::Viewport>,
     category_name: Option<String>,
     removal: Option<Removal>,
     error: Option<String>,
@@ -81,14 +212,40 @@ enum Removal {
     Entry(i64),
 }
 
+impl Removal {
+    fn view(self) -> Element<'static, Message> {
+        column![
+            text(match self {
+                Self::Account(_) => "Удалить счёт?",
+                Self::Entry(_) => "Удалить операцию?",
+            })
+            .size(21),
+            text("Это действие нельзя отменить."),
+            row![
+                button("Отмена")
+                    .style(button::secondary)
+                    .on_press(Message::Dismiss),
+                button("Удалить")
+                    .style(button::danger)
+                    .on_press(Message::ConfirmRemoval),
+            ]
+            .spacing(8),
+        ]
+        .spacing(10)
+        .into()
+    }
+}
+
 impl Keeper {
     fn new(ledger: Ledger, journal: Journal) -> Self {
         let entry_account = first_active_account(&journal);
         let now = Local::now();
+        let mut analysis = Analysis::default();
+        analysis.refresh(&journal);
         Self {
             ledger,
             journal,
-            analysis: Analysis::default(),
+            analysis,
             account_name: String::new(),
             account_currency: Currency::default(),
             account_opening_balance: String::new(),
@@ -99,6 +256,7 @@ impl Keeper {
             entry_time: now.format("%H:%M").to_string(),
             entry_amount: String::new(),
             entry_category: None,
+            entry_scroll: None,
             category_name: None,
             removal: None,
             error: None,
@@ -133,88 +291,50 @@ impl Keeper {
         }
     }
 
-    fn confirm_removal(&mut self, ctx: &egui::Context) {
-        let Some(removal) = self.removal else { return };
-        let modal = egui::Modal::new(egui::Id::new("remove")).show(ctx, |ui| {
-            ui.heading(match removal {
-                Removal::Account(_) => "Удалить счёт?",
-                Removal::Entry(_) => "Удалить операцию?",
-            });
-            ui.label("Это действие нельзя отменить.");
-            ui.horizontal(|ui| {
-                (
-                    ui.button("Отмена").clicked(),
-                    ui.button("Удалить").clicked(),
-                )
-            })
-            .inner
-        });
-        let (cancel, confirm) = modal.inner;
-        if confirm {
-            let change = match removal {
-                Removal::Account(id) => Change::DeleteAccount(id),
-                Removal::Entry(id) => Change::DeleteEntry(id),
-            };
-            let result = self.ledger.change(change);
-            self.accept(result);
-            self.removal = None;
-        } else if cancel || modal.should_close() {
-            self.removal = None;
-        }
+    fn confirm_removal(&mut self) {
+        let change = match self.removal.take() {
+            Some(Removal::Account(id)) => Change::DeleteAccount(id),
+            Some(Removal::Entry(id)) => Change::DeleteEntry(id),
+            None => return,
+        };
+        let result = self.ledger.change(change);
+        self.accept(result);
     }
 
-    fn show(&mut self, ctx: &egui::Context) -> bool {
-        egui::SidePanel::left("accounts")
-            .exact_width(255.0)
-            .frame(
-                egui::Frame::side_top_panel(&ctx.style())
-                    .fill(theme::SIDEBAR)
-                    .inner_margin(16),
-            )
-            .show(ctx, |ui| {
-                self.accounts(ui);
-            });
-        if self.category_name.is_none()
-            && let Some(error) = &self.error
-        {
-            egui::TopBottomPanel::bottom("error").show(ctx, |ui| {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            });
+    fn view(&self) -> Element<'_, Message> {
+        let sidebar = container(self.accounts().map(Message::Account))
+            .width(255)
+            .height(Fill)
+            .padding(16)
+            .style(|_| container::background(theme::SIDEBAR));
+        let heading = row![
+            text("Журнал").size(29),
+            space().width(Fill),
+            button("Настройки")
+                .style(button::secondary)
+                .on_press(Message::OpenSettings),
+        ]
+        .align_y(Center);
+        let entry = container(self.entry_form().map(Message::Entry))
+            .width(Fill)
+            .padding(12)
+            .style(theme::card);
+        let mut main = column![
+            text("Личные финансы").size(12).color(theme::INCOME),
+            heading,
+            entry,
+            self.analysis.view().map(Message::Analysis),
+            rule::horizontal(1).style(theme::divider),
+            self.entries().map(Message::Entry),
+        ]
+        .spacing(8)
+        .padding(18)
+        .width(Fill)
+        .height(Fill);
+        if let Some(error) = self.error.as_deref().filter(|_| self.category_name.is_none()) {
+            main = main.push(text(error).color(theme::EXPENSE));
         }
-        let open_settings = egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(18))
-            .show(ctx, |ui| {
-                ui.label(egui::RichText::new("Личные финансы").small().color(theme::INCOME));
-                let open_settings = ui
-                    .horizontal(|ui| {
-                        ui.heading(egui::RichText::new("Журнал").size(29.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.button("Настройки").clicked()
-                        })
-                        .inner
-                    })
-                    .inner;
-                ui.add_space(7.0);
-                egui::Frame::group(ui.style())
-                    .fill(egui::Color32::WHITE)
-                    .stroke(egui::Stroke::new(1.0, theme::LINE))
-                    .corner_radius(8)
-                    .inner_margin(12)
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        self.entry_form(ui);
-                    });
-                ui.add_space(10.0);
-                self.analysis.show(ui, &self.journal);
-                ui.add_space(6.0);
-                ui.separator();
-                self.entries(ui);
-                open_settings
-            })
-            .inner;
-        self.confirm_removal(ctx);
-        self.category_form(ctx);
-        open_settings
+        row![sidebar, main].into()
     }
 }
 

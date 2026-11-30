@@ -1,10 +1,20 @@
-use super::Keeper;
+use super::{Keeper, theme};
 use crate::database::DatabaseSettings;
 use anyhow::Result;
 use chrono::Local;
-use eframe::egui;
+use iced::alignment::Vertical;
+use iced::widget::{button, column, row, rule, scrollable, space, text};
+use iced::{Element, Length::Fill};
 use rfd::FileDialog;
 use std::path::PathBuf;
+
+#[derive(Clone, Debug)]
+pub(super) enum SettingsMessage {
+    Back,
+    Select,
+    Import,
+    Export,
+}
 
 pub(super) struct Settings {
     database: DatabaseSettings,
@@ -16,36 +26,78 @@ impl Settings {
         let (database, opened) = DatabaseSettings::load(dir)?;
         let (keeper, status) = match opened {
             Ok((ledger, journal)) => (Some(Keeper::new(ledger, journal)), None),
-            Err(error) => (None, Some(Err(format!("Рабочая база недоступна: {error:#}")))),
+            Err(error) => (
+                None,
+                Some(Err(format!("Рабочая база недоступна: {error:#}"))),
+            ),
         };
         Ok((Self { database, status }, keeper))
     }
 
-    pub(super) fn show(&mut self, ctx: &egui::Context, keeper: &mut Option<Keeper>) -> bool {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(18))
-            .show(ctx, |ui| {
-                let back = ui
-                    .horizontal(|ui| {
-                        ui.heading(egui::RichText::new("Настройки").size(29.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_enabled(keeper.is_some(), egui::Button::new("К журналу"))
-                                .clicked()
-                        })
-                        .inner
-                    })
-                    .inner;
-                ui.add_space(16.0);
+    pub(super) fn view(&self, active: bool) -> Element<'_, SettingsMessage> {
+        let heading = row![
+            text("Настройки").size(29),
+            space().width(Fill),
+            button("К журналу")
+                .padding([4, 8])
+                .on_press_maybe(active.then_some(SettingsMessage::Back)),
+        ]
+        .align_y(Vertical::Center);
+        let location = column![
+            text("Расположение базы").size(17),
+            text(self.database.path().display().to_string()).font(theme::MONO),
+            text("Keeper записывает операции в этот файл.")
+                .size(13)
+                .color(theme::MUTED),
+            button("Выбрать файл…")
+                .padding([4, 8])
+                .on_press(SettingsMessage::Select),
+        ]
+        .spacing(6);
+        let import = column![
+            text("Импорт базы").size(17),
+            text("Открывает отдельную копию базы. Исходный файл и прежняя база сохраняются; данные не объединяются.")
+                .size(13)
+                .color(theme::MUTED),
+            button("Импортировать…").padding([4, 8]).on_press(SettingsMessage::Import),
+        ]
+        .spacing(6);
+        let export = column![
+            text("Экспорт базы").size(17),
+            text("Сохраняет полную копию SQLite. Укажите имя нового файла.")
+                .size(13)
+                .color(theme::MUTED),
+            button("Экспортировать…")
+                .padding([4, 8])
+                .on_press_maybe(active.then_some(SettingsMessage::Export)),
+        ]
+        .spacing(6);
+        let mut view = column![
+            heading,
+            location,
+            rule::horizontal(1),
+            import,
+            rule::horizontal(1),
+            export,
+        ]
+        .padding(18)
+        .spacing(12);
+        if let Some(status) = &self.status {
+            view = view.push(match status {
+                Ok(message) => text(message.as_str()),
+                Err(error) => text(error.as_str()).style(text::danger),
+            });
+        }
+        scrollable(view).height(Fill).into()
+    }
 
-                ui.heading("Расположение базы");
-                ui.label(
-                    egui::RichText::new(self.database.path().display().to_string()).monospace(),
-                );
-                ui.weak("Keeper записывает операции в этот файл.");
-                if ui.button("Выбрать файл…").clicked()
-                    && let Some(path) = FileDialog::new()
-                        .set_title("Выбор рабочей базы Keeper")
-                        .pick_file()
+    pub(super) fn update(&mut self, message: SettingsMessage, keeper: &mut Option<Keeper>) {
+        match message {
+            SettingsMessage::Back => {}
+            SettingsMessage::Select => {
+                if let Some(path) = FileDialog::new()
+                    .set_title("Выбор рабочей базы Keeper")
+                    .pick_file()
                 {
                     self.status = Some(
                         self.database
@@ -56,16 +108,12 @@ impl Settings {
                             })
                             .map_err(|error| format!("Не удалось открыть базу: {error:#}")),
                     );
-                    ctx.request_repaint();
                 }
-
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(12.0);
-                ui.heading("Импорт базы");
-                ui.weak("Открывает отдельную копию базы. Исходный файл и прежняя база сохраняются; данные не объединяются.");
-                if ui.button("Импортировать…").clicked()
-                    && let Some(path) = FileDialog::new().set_title("Импорт базы Keeper").pick_file()
+            }
+            SettingsMessage::Import => {
+                if let Some(path) = FileDialog::new()
+                    .set_title("Импорт базы Keeper")
+                    .pick_file()
                 {
                     self.status = Some(
                         self.database
@@ -76,19 +124,10 @@ impl Settings {
                             })
                             .map_err(|error| format!("Не удалось импортировать базу: {error:#}")),
                     );
-                    ctx.request_repaint();
                 }
-
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(12.0);
-                ui.heading("Экспорт базы");
-                ui.weak("Сохраняет полную копию SQLite. Укажите имя нового файла.");
-                let active = keeper.as_ref();
-                if ui
-                    .add_enabled(active.is_some(), egui::Button::new("Экспортировать…"))
-                    .clicked()
-                    && let Some(active) = active
+            }
+            SettingsMessage::Export => {
+                if let Some(active) = keeper.as_ref()
                     && let Some(path) = FileDialog::new()
                         .set_title("Экспорт базы Keeper")
                         .set_file_name(format!("keeper-{}.sqlite3", Local::now().date_naive()))
@@ -96,25 +135,14 @@ impl Settings {
                         .save_file()
                 {
                     self.status = Some(
-                        active.ledger.export(&path)
+                        active
+                            .ledger
+                            .export(&path)
                             .map(|()| format!("Сохранено: {}", path.display()))
                             .map_err(|error| format!("Не удалось экспортировать базу: {error}")),
                     );
                 }
-
-                if let Some(status) = &self.status {
-                    ui.add_space(12.0);
-                    match status {
-                        Ok(message) => {
-                            ui.label(message);
-                        }
-                        Err(error) => {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        }
-                    }
-                }
-                back
-            })
-            .inner
+            }
+        }
     }
 }

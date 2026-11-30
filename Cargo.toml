@@ -7,8 +7,7 @@ edition = "2024"
 anyhow = "1"
 chrono = "0.4"
 csv = "1.4"
-eframe = { version = "0.33", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
-egui_extras = { version = "0.33", default-features = false }
+iced = { version = "0.14", default-features = false, features = ["crisp", "fira-sans", "thread-pool", "tiny-skia"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 rusqlite = { version = "0.38", features = ["backup", "bundled"] }
 rust_xlsxwriter = "0.105"
