@@ -80,11 +80,6 @@ enum Removal {
 }
 
 impl Keeper {
-    fn open(mut ledger: Ledger) -> ledger::Result<Self> {
-        let journal = ledger.read()?;
-        Ok(Self::new(ledger, journal))
-    }
-
     fn new(ledger: Ledger, journal: Journal) -> Self {
         let entry_account = first_active_account(&journal);
         let now = Local::now();

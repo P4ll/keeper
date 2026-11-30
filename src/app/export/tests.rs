@@ -1,6 +1,6 @@
 use super::*;
 use crate::ledger::report::{Filters, Period};
-use crate::ledger::{Change, Ledger};
+use crate::ledger::{Change, Kind, Ledger};
 use calamine::{Data, Reader, Xlsx, open_workbook};
 use chrono::NaiveDate;
 

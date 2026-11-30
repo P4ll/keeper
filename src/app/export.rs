@@ -1,5 +1,5 @@
 use crate::ledger::report::Report;
-use crate::ledger::{Currency, Journal, Kind, Result};
+use crate::ledger::{Currency, Journal, Result};
 use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 use std::fmt::{self, Write as _};
 use std::fs::File;
@@ -73,7 +73,6 @@ fn operations<'a>(
     report.rows.iter().map(|&index| {
         let entry = &journal.entries[index];
         let account = &journal.accounts[entry.account];
-        let amount = i128::from(entry.amount);
         (
             [
                 entry.date.as_str(),
@@ -83,11 +82,7 @@ fn operations<'a>(
                 entry.category.as_str(),
                 account.currency.code(),
             ],
-            Money(if entry.kind == Kind::Expense {
-                -amount
-            } else {
-                amount
-            }),
+            Money(entry.signed_amount()),
         )
     })
 }

@@ -64,6 +64,26 @@ pub struct Account {
     pub has_entries: bool,
 }
 
+impl Account {
+    pub(super) fn new(
+        id: i64,
+        name: String,
+        currency: Currency,
+        archived: bool,
+        opening_balance: i64,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            currency,
+            archived,
+            opening_balance,
+            balance: i128::from(opening_balance),
+            has_entries: false,
+        }
+    }
+}
+
 pub struct Entry {
     pub id: i64,
     pub account: usize,
@@ -74,10 +94,29 @@ pub struct Entry {
     pub amount: i64,
 }
 
+impl Entry {
+    pub(crate) fn signed_amount(&self) -> i128 {
+        let amount = i128::from(self.amount);
+        match self.kind {
+            Kind::Income => amount,
+            Kind::Expense => -amount,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Journal {
     pub accounts: Vec<Account>,
     pub entries: Vec<Entry>,
+}
+
+impl Journal {
+    pub(super) fn record(&mut self, entry: Entry) {
+        let account = &mut self.accounts[entry.account];
+        account.balance += entry.signed_amount();
+        account.has_entries = true;
+        self.entries.push(entry);
+    }
 }
 
 pub enum Change<'a> {

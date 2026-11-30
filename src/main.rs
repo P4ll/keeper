@@ -1,4 +1,5 @@
 mod app;
+mod database;
 mod ledger;
 
 use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt, path::PathBuf};

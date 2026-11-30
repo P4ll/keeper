@@ -176,16 +176,13 @@ impl Ledger {
             "select id, name, archived, currency, opening_balance from accounts order by id",
         )?;
         let accounts = accounts.query_map([], |row| {
-            let opening_balance = row.get(4)?;
-            Ok(Account {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                currency: row.get(3)?,
-                archived: row.get(2)?,
-                opening_balance,
-                balance: i128::from(opening_balance),
-                has_entries: false,
-            })
+            Ok(Account::new(
+                row.get(0)?,
+                row.get(1)?,
+                row.get(3)?,
+                row.get(2)?,
+                row.get(4)?,
+            ))
         })?;
         journal.accounts = accounts.collect::<rusqlite::Result<_>>()?;
         let mut entries = db.prepare(
@@ -199,25 +196,18 @@ impl Ledger {
                 .accounts
                 .binary_search_by_key(&account_id, |account| account.id)
                 .map_err(|_| "В базе есть операция без счёта.")?;
-            let account = &mut journal.accounts[account_index];
-            let amount: i64 = row.get(5)?;
-            let total = i128::from(amount);
-            account.has_entries = true;
-            let kind = if row.get(3)? {
-                account.balance += total;
-                Kind::Income
-            } else {
-                account.balance -= total;
-                Kind::Expense
-            };
-            journal.entries.push(Entry {
+            journal.record(Entry {
                 id: row.get(0)?,
                 account: account_index,
                 date: row.get(2)?,
                 time: row.get(6)?,
-                kind,
+                kind: if row.get(3)? {
+                    Kind::Income
+                } else {
+                    Kind::Expense
+                },
                 category: row.get(4)?,
-                amount,
+                amount: row.get(5)?,
             });
         }
         Ok(journal)
